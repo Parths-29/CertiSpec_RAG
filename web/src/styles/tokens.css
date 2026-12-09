@@ -1,0 +1,28 @@
+:root {
+  --navy: #0b1f3a;
+  --cream: #f3ecdd;
+
+  --font-display: "Archivo Black", "Space Grotesk", Arial, Helvetica, sans-serif;
+  --font-body: "Space Grotesk", Arial, Helvetica, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --border-width: 3px;
+  --border: var(--border-width) solid var(--navy);
+  --border-inv: var(--border-width) solid var(--cream);
+
+  --shadow: 6px 6px 0 var(--navy);
+  --shadow-lg: 9px 9px 0 var(--navy);
+  --shadow-sm: 3px 3px 0 var(--navy);
+  --shadow-inv-on-cream: 6px 6px 0 0 var(--cream), 6px 6px 0 3px var(--navy);
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4rem;
+
+  --max-width: 1200px;
+}
