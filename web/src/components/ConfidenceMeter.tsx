@@ -37,7 +37,6 @@ export function ConfidenceMeter({ confidence, abstained }: ConfidenceMeterProps)
           className="meter-fill"
           style={{
             width: `${pct}%`,
-            opacity: abstained ? 0.5 : 1,
           }}
         />
       </div>

@@ -234,6 +234,11 @@ export const MOCK_SCENARIOS: MockScenario[] = [
   },
 ];
 
+function matchesKeyword(text: string, keyword: string): boolean {
+  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\b${escaped}\\b`, "i").test(text);
+}
+
 /**
  * Generates deterministic mock AskDemoEnvelope matching docs/api_contract.md.
  */
@@ -243,7 +248,7 @@ export function resolveMockAsk(question: string, coverageAlpha: number): AskDemo
 
   const matched =
     MOCK_SCENARIOS.find((scenario) =>
-      scenario.keywords.some((kw) => normalized.includes(kw)),
+      scenario.keywords.some((kw) => matchesKeyword(normalized, kw)),
     ) ?? null;
 
   // Custom question fallback that isn't covered by any mock scenario -> abstains cleanly

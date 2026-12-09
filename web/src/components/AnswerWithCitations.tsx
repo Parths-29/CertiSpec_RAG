@@ -22,23 +22,34 @@ export function AnswerWithCitations({
       <p style={{ fontSize: "1.1rem", lineHeight: 1.7 }}>
         {parts.map((part, index) => {
           const isRuleId = index % 2 === 1;
-          if (!isRuleId) {
-            return <Fragment key={index}>{part}</Fragment>;
+          if (isRuleId) {
+            return null;
           }
 
-          const isSelected = selectedRuleId === part;
+          const prevRuleId = index > 0 ? parts[index - 1] : null;
+          const leadingPunctMatch = prevRuleId ? part.match(/^([.,;:!?])(.*)$/s) : null;
+          const leadingPunct = leadingPunctMatch ? leadingPunctMatch[1] : "";
+          const restText = leadingPunctMatch ? leadingPunctMatch[2] : part;
+
           return (
-            <button
-              key={`${part}-${index}`}
-              type="button"
-              onClick={() => onSelectRule(part)}
-              className={`tag tag-btn ${isSelected ? "selected" : ""}`}
-              style={{ margin: "0 0.25rem", verticalAlign: "baseline" }}
-              aria-pressed={isSelected}
-              title={`Inspect evidence chunk for rule ${part}`}
-            >
-              {part}
-            </button>
+            <Fragment key={index}>
+              {prevRuleId && (
+                <span style={{ whiteSpace: "nowrap" }}>
+                  <button
+                    type="button"
+                    onClick={() => onSelectRule(prevRuleId)}
+                    className={`tag tag-btn ${selectedRuleId === prevRuleId ? "selected" : ""}`}
+                    style={{ margin: "0 0.25rem", verticalAlign: "baseline" }}
+                    aria-pressed={selectedRuleId === prevRuleId}
+                    title={`Inspect evidence chunk for rule ${prevRuleId}`}
+                  >
+                    {prevRuleId}
+                  </button>
+                  {leadingPunct}
+                </span>
+              )}
+              {restText}
+            </Fragment>
           );
         })}
       </p>
