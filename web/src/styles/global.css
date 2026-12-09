@@ -47,6 +47,12 @@ a:hover {
   outline-offset: 3px;
 }
 
+.brand-cell:focus-visible,
+.nav-link.active:focus-visible {
+  outline: 3px solid var(--cream);
+  outline-offset: -5px;
+}
+
 h1,
 h2,
 h3,
@@ -66,6 +72,19 @@ code,
 pre,
 .mono {
   font-family: var(--font-mono);
+}
+
+.no-upper {
+  text-transform: none;
+}
+
+.mobile-scroll-hint {
+  display: none;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
 .sr-only {
@@ -511,6 +530,10 @@ pre,
   padding: var(--space-3) var(--space-4);
 }
 
+.textarea-input {
+  resize: none;
+}
+
 /* Custom Navy/Cream Range Slider */
 .range-input {
   -webkit-appearance: none;
@@ -662,12 +685,31 @@ pre,
   }
 
   .nav-links {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+    gap: 3px;
+    background: var(--navy);
     border-bottom: var(--border);
   }
 
   .nav-links li {
-    flex: 1 1 auto;
-    border-bottom: 2px solid var(--navy);
+    border: none;
+  }
+
+  .nav-link {
+    width: 100%;
+    justify-content: center;
+    padding: var(--space-3) var(--space-3);
+  }
+
+  .mobile-scroll-hint {
+    display: block;
+  }
+
+  .data-table th,
+  .data-table td {
+    padding: var(--space-2) var(--space-3);
+    font-size: 0.78rem;
   }
 
   .nav-meta {

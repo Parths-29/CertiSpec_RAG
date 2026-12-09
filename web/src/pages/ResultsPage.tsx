@@ -40,6 +40,7 @@ export function ResultsPage() {
           <span className="tag">PLACEHOLDER, NOT REAL RESULTS</span>
         </div>
 
+        <div className="mobile-scroll-hint">← Scroll table horizontally →</div>
         <div className="table-wrap">
           <table className="data-table">
             <thead>
@@ -83,12 +84,15 @@ export function ResultsPage() {
           <span className="tag">PLACEHOLDER, NOT REAL RESULTS</span>
         </div>
 
+        <div className="mobile-scroll-hint">← Scroll table horizontally →</div>
         <div className="table-wrap">
           <table className="data-table">
             <thead>
               <tr>
                 <th scope="col">Filtering Strategy</th>
-                <th scope="col">Target α</th>
+                <th scope="col">
+                  Target <span className="no-upper">α</span>
+                </th>
                 <th scope="col">Coverage</th>
                 <th scope="col">Avg Context Tokens</th>
                 <th scope="col">Abstention Rate</th>

@@ -80,7 +80,7 @@ export function MethodPage() {
         <div>
           <span className="eyebrow">Calibration Semantics</span>
           <h2 id="alpha-heading" className="section-title">
-            What the α Guarantee Means
+            What the <span className="no-upper">α</span> Guarantee Means
           </h2>
         </div>
 
@@ -102,13 +102,17 @@ export function MethodPage() {
 
         <div className="grid-2">
           <div style={{ border: "2px solid var(--cream)", padding: "1rem" }} className="stack-sm">
-            <span className="tag tag-inv">LOWER α (E.G. 0.05)</span>
+            <span className="tag tag-inv">
+              LOWER <span className="no-upper">α</span> (E.G. 0.05)
+            </span>
             <p>
               Higher 95% coverage target. The filter retains more borderline chunks so critical clauses are rarely missed, at the cost of a slightly larger context window.
             </p>
           </div>
           <div style={{ border: "2px solid var(--cream)", padding: "1rem" }} className="stack-sm">
-            <span className="tag tag-inv">HIGHER α (E.G. 0.30+)</span>
+            <span className="tag tag-inv">
+              HIGHER <span className="no-upper">α</span> (E.G. 0.30+)
+            </span>
             <p>
               Aggressive pruning for compact context. More chunks get dropped; if essential evidence falls below the cutoff, the Claim Check forces an <code>ABSTAINED</code> response rather than hallucinating.
             </p>

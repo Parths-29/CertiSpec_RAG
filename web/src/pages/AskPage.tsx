@@ -140,7 +140,7 @@ export function AskPage() {
               }}
             >
               <label htmlFor="alpha-slider" className="field-label" style={{ marginBottom: 0 }}>
-                Miscoverage Alpha (α)
+                Miscoverage Alpha (<span className="no-upper">α</span>)
               </label>
               <span className="mono" style={{ fontWeight: 700 }}>
                 α = {alpha.toFixed(2)} · Target Coverage ≥ {Math.round((1 - alpha) * 100)}%
@@ -237,7 +237,7 @@ export function AskPage() {
                     Verified Answer
                   </h2>
                   <span className="tag">
-                    ANSWERED · α={result.response.coverage_alpha.toFixed(2)}
+                    ANSWERED · <span className="no-upper">α</span>={result.response.coverage_alpha.toFixed(2)}
                   </span>
                 </div>
 
