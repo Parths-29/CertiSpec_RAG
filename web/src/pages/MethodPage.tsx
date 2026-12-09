@@ -103,7 +103,9 @@ export function MethodPage() {
         <div className="grid-2">
           <div style={{ border: "2px solid var(--cream)", padding: "1rem" }} className="stack-sm">
             <span className="tag tag-inv">
-              LOWER <span className="no-upper">α</span> (E.G. 0.05)
+              <span>
+                LOWER <span className="no-upper">α</span> (E.G. 0.05)
+              </span>
             </span>
             <p>
               Higher 95% coverage target. The filter retains more borderline chunks so critical clauses are rarely missed, at the cost of a slightly larger context window.
@@ -111,7 +113,9 @@ export function MethodPage() {
           </div>
           <div style={{ border: "2px solid var(--cream)", padding: "1rem" }} className="stack-sm">
             <span className="tag tag-inv">
-              HIGHER <span className="no-upper">α</span> (E.G. 0.30+)
+              <span>
+                HIGHER <span className="no-upper">α</span> (E.G. 0.30+)
+              </span>
             </span>
             <p>
               Aggressive pruning for compact context. More chunks get dropped; if essential evidence falls below the cutoff, the Claim Check forces an <code>ABSTAINED</code> response rather than hallucinating.
