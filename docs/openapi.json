@@ -31,6 +31,16 @@
               }
             }
           },
+          "501": {
+            "description": "Endpoint is not implemented",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -88,6 +98,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/EvalResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Endpoint is not implemented",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -184,6 +204,19 @@
           "coverage_alpha"
         ],
         "title": "AskResponse"
+      },
+      "ErrorResponse": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "ErrorResponse"
       },
       "EvalRequest": {
         "properties": {

@@ -34,4 +34,10 @@ Response (draft aggregate envelope):
 {"answer": "Evaluation accepted", "cited_rule_ids": [], "retained_chunks": [], "dropped_claims": [], "abstained": false, "confidence": null, "coverage_alpha": 0.1}
 ```
 
-The `/eval` response is a placeholder contract shape, not an evaluation result. This draft needs alignment with the eventual batch metrics and error model.
+The `/eval` response is a placeholder contract shape, not an evaluation result. Both `/ask` and `/eval` currently return HTTP 501 with this JSON error body:
+
+```json
+{"detail": "Not implemented"}
+```
+
+This is the documented stub behavior until the endpoints are implemented.
