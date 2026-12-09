@@ -1,4 +1,10 @@
-import type { AskDemoEnvelope, ChunkRecord, ClaimRecord } from "../types/api";
+import type {
+  AskResponse,
+  Calibration,
+  Claim,
+  DroppedChunk,
+  RetainedChunk,
+} from "../types/api";
 
 export interface MockScenario {
   id: string;
@@ -7,13 +13,22 @@ export interface MockScenario {
   keywords: string[];
   /** Threshold above which conformal pruning drops too much evidence and abstains. */
   abstainAboveAlpha: number;
-  baseChunks: ChunkRecord[];
-  supportedClaims: ClaimRecord[];
-  droppedClaims: ClaimRecord[];
+  baseChunks: RetainedChunk[];
+  supportedClaims: Array<{
+    claim_id: string;
+    text: string;
+    support_score: number;
+    rule_id: string;
+    source_chunk_ids: string[];
+  }>;
+  droppedClaims: Claim[];
   buildAnswer: (alpha: number, abstained: boolean) => string;
   abstainReason: string;
   baseConfidence: number;
 }
+
+const PLACEHOLDER_CORPUS_VERSION = "placeholder-fs-2026-mock";
+const PLACEHOLDER_N_CALIBRATION = 240;
 
 export const MOCK_SCENARIOS: MockScenario[] = [
   {
@@ -24,80 +39,74 @@ export const MOCK_SCENARIOS: MockScenario[] = [
     abstainAboveAlpha: 0.35,
     baseConfidence: 0.94,
     abstainReason:
-      "At this high miscoverage alpha, the conformal filter pruned critical structural table chunks below the verification quorum. Refusing to emit unverified dimensional specs.",
+      "PLACEHOLDER ABSTAIN: At this miscoverage alpha, conformal pruning dropped critical dimensional chunks below verification quorum.",
     baseChunks: [
       {
-        id: "chunk-001",
-        ruleId: "T.3.2.1",
-        section: "Chassis — Rollover Protection",
+        chunk_id: "chunk-001",
+        rule_id: "T.3.2.1",
+        section: "PLACEHOLDER — Chassis / Rollover Protection",
         score: 0.96,
-        status: "retained",
-        excerpt:
-          "Synthetic demo rule: Main Hoop primary structure must use seamless carbon or alloy steel tubing with minimum outer diameter 25.0 mm and minimum wall thickness 2.5 mm (or equivalent cross-section per baseline material spec).",
+        text: "PLACEHOLDER (not real FS rulebook text): Mock Main Hoop primary structure requires seamless steel tubing with minimum 25.0 mm outer diameter and 2.5 mm wall thickness.",
       },
       {
-        id: "chunk-002",
-        ruleId: "T.3.1.4",
-        section: "Chassis — Material Baseline",
+        chunk_id: "chunk-002",
+        rule_id: "T.3.1.4",
+        section: "PLACEHOLDER — Chassis / Material Baseline",
         score: 0.89,
-        status: "retained",
-        excerpt:
-          "Synthetic demo rule: Baseline steel minimum yield strength 305 MPa and ultimate tensile strength 365 MPa prior to welding or bending.",
+        text: "PLACEHOLDER (not real FS rulebook text): Mock baseline steel minimum yield strength 305 MPa and ultimate tensile strength 365 MPa prior to forming.",
       },
       {
-        id: "chunk-003",
-        ruleId: "T.3.4.2",
-        section: "Chassis — Main Hoop Bracing",
+        chunk_id: "chunk-003",
+        rule_id: "T.3.4.2",
+        section: "PLACEHOLDER — Chassis / Main Hoop Bracing",
         score: 0.81,
-        status: "retained",
-        excerpt:
-          "Synthetic demo rule: Main Hoop braces must be constructed from closed-section steel tubing with minimum outer diameter 25.0 mm and minimum wall thickness 1.75 mm.",
+        text: "PLACEHOLDER (not real FS rulebook text): Mock Main Hoop braces require closed-section steel tubing with minimum 25.0 mm OD and 1.75 mm wall thickness.",
       },
       {
-        id: "chunk-014",
-        ruleId: "T.3.9.1",
-        section: "Chassis — Inspection Holes",
+        chunk_id: "chunk-014",
+        rule_id: "T.3.9.1",
+        section: "PLACEHOLDER — Chassis / Inspection Holes",
         score: 0.54,
-        status: "dropped",
-        excerpt:
-          "Synthetic demo rule: Non-destructive inspection drillings of 4.5 mm diameter are required in non-critical sections to verify tube wall thickness.",
+        text: "PLACEHOLDER (not real FS rulebook text): Mock inspection drillings of 4.5 mm diameter are required in non-critical sections.",
       },
       {
-        id: "chunk-021",
-        ruleId: "T.4.1.2",
-        section: "Chassis — Firewall Clearance",
+        chunk_id: "chunk-021",
+        rule_id: "T.4.1.2",
+        section: "PLACEHOLDER — Chassis / Firewall Clearance",
         score: 0.41,
-        status: "dropped",
-        excerpt:
-          "Synthetic demo rule: Firewall must separate the driver compartment from fuel and high-voltage systems.",
+        text: "PLACEHOLDER (not real FS rulebook text): Mock firewall separates the driver compartment from fuel and high-voltage systems.",
       },
     ],
     supportedClaims: [
       {
-        id: "claim-1",
-        text: "Main Hoop steel tubing requires at least 25.0 mm outer diameter and 2.5 mm wall thickness [T.3.2.1].",
-        status: "supported",
-        ruleIds: ["T.3.2.1"],
+        claim_id: "claim-001",
+        text: "PLACEHOLDER: Main Hoop steel tubing requires at least 25.0 mm outer diameter and 2.5 mm wall thickness [T.3.2.1].",
+        support_score: 0.95,
+        rule_id: "T.3.2.1",
+        source_chunk_ids: ["chunk-001"],
       },
       {
-        id: "claim-2",
-        text: "Baseline steel material must meet 305 MPa yield and 365 MPa ultimate tensile strength [T.3.1.4].",
-        status: "supported",
-        ruleIds: ["T.3.1.4"],
+        claim_id: "claim-002",
+        text: "PLACEHOLDER: Baseline steel material must meet 305 MPa yield and 365 MPa ultimate tensile strength [T.3.1.4].",
+        support_score: 0.89,
+        rule_id: "T.3.1.4",
+        source_chunk_ids: ["chunk-002"],
       },
       {
-        id: "claim-3",
-        text: "Main Hoop bracing tubing requires at least 25.0 mm OD and 1.75 mm wall thickness [T.3.4.2].",
-        status: "supported",
-        ruleIds: ["T.3.4.2"],
+        claim_id: "claim-003",
+        text: "PLACEHOLDER: Main Hoop bracing tubing requires at least 25.0 mm OD and 1.75 mm wall thickness [T.3.4.2].",
+        support_score: 0.82,
+        rule_id: "T.3.4.2",
+        source_chunk_ids: ["chunk-003"],
       },
     ],
     droppedClaims: [
       {
-        id: "claim-d1",
-        text: "Aluminum 6061-T6 is permitted as a direct substitute for the Main Hoop.",
+        claim_id: "claim-004",
+        text: "PLACEHOLDER: Aluminum 6061-T6 is permitted as a direct substitute for the Main Hoop.",
         status: "dropped",
-        ruleIds: [],
+        support_score: 0.14,
+        source_chunk_ids: [],
       },
     ],
     buildAnswer: (alpha, abstained) => {
@@ -105,91 +114,88 @@ export const MOCK_SCENARIOS: MockScenario[] = [
         return "";
       }
       if (alpha > 0.2) {
-        return "Under calibrated evidence retention, the Main Hoop requires steel tubing with at least 25.0 mm outer diameter and 2.5 mm wall thickness [T.3.2.1], meeting baseline 305 MPa yield and 365 MPa UTS [T.3.1.4].";
+        return "PLACEHOLDER ANSWER: Under calibrated evidence retention, the Main Hoop requires steel tubing with at least 25.0 mm outer diameter and 2.5 mm wall thickness [T.3.2.1], meeting baseline 305 MPa yield and 365 MPa UTS [T.3.1.4].";
       }
-      return "The Main Hoop must be constructed from steel tubing with a minimum 25.0 mm outer diameter and 2.5 mm wall thickness [T.3.2.1]. Baseline steel properties require at least 305 MPa yield strength and 365 MPa ultimate tensile strength [T.3.1.4], while Main Hoop braces require 25.0 mm OD and 1.75 mm wall thickness [T.3.4.2].";
+      return "PLACEHOLDER ANSWER: The Main Hoop must be constructed from steel tubing with a minimum 25.0 mm outer diameter and 2.5 mm wall thickness [T.3.2.1]. Baseline steel properties require at least 305 MPa yield strength and 365 MPa ultimate tensile strength [T.3.1.4], while Main Hoop braces require 25.0 mm OD and 1.75 mm wall thickness [T.3.4.2].";
     },
   },
   {
     id: "tsal-behavior",
     label: "EV TSAL shutdown state",
-    question: "How must the Tractive System Active Light (TSAL) behave when the accumulator is isolated?",
+    question:
+      "How must the Tractive System Active Light (TSAL) behave when the accumulator is isolated?",
     keywords: ["tsal", "tractive", "accumulator", "ev", "light", "isolated", "hv"],
     abstainAboveAlpha: 0.3,
     baseConfidence: 0.88,
     abstainReason:
-      "Conformal retention set fell below minimum entailment support for TSAL blink-rate clauses at the chosen alpha threshold.",
+      "PLACEHOLDER ABSTAIN: Conformal retention set fell below minimum entailment support for TSAL clauses at the chosen alpha level.",
     baseChunks: [
       {
-        id: "chunk-104",
-        ruleId: "EV.4.10.1",
-        section: "Electric — Tractive System Active Light",
+        chunk_id: "chunk-104",
+        rule_id: "EV.4.10.1",
+        section: "PLACEHOLDER — Electric / Tractive System Active Light",
         score: 0.93,
-        status: "retained",
-        excerpt:
-          "Synthetic demo rule: The TSAL must illuminate solid green whenever the Accumulator Isolation Relays (AIRs) are open and voltage outside the accumulator is below 60 VDC.",
+        text: "PLACEHOLDER (not real FS rulebook text): Mock TSAL illuminates solid green when AIRs are open and external voltage is below 60 VDC.",
       },
       {
-        id: "chunk-108",
-        ruleId: "EV.4.10.3",
-        section: "Electric — HV Active Indication",
+        chunk_id: "chunk-108",
+        rule_id: "EV.4.10.3",
+        section: "PLACEHOLDER — Electric / HV Active Indication",
         score: 0.85,
-        status: "retained",
-        excerpt:
-          "Synthetic demo rule: When high voltage (>60 VDC or >25 VAC RMS) is present outside the accumulator container, the TSAL must flash red at 2 Hz to 5 Hz.",
+        text: "PLACEHOLDER (not real FS rulebook text): Mock TSAL flashes red at 2 Hz to 5 Hz when voltage outside the accumulator exceeds 60 VDC.",
       },
       {
-        id: "chunk-119",
-        ruleId: "EV.6.1.2",
-        section: "Electric — Shutdown Circuit",
+        chunk_id: "chunk-119",
+        rule_id: "EV.6.1.2",
+        section: "PLACEHOLDER — Electric / Shutdown Circuit",
         score: 0.62,
-        status: "dropped",
-        excerpt:
-          "Synthetic demo rule: Opening any shutdown switch must open all AIRs within 500 ms and discharge intermediate circuit capacitors.",
+        text: "PLACEHOLDER (not real FS rulebook text): Mock shutdown switch opening disconnects all AIRs within 500 ms.",
       },
       {
-        id: "chunk-125",
-        ruleId: "EV.7.2.1",
-        section: "Electric — IMD Latching",
+        chunk_id: "chunk-125",
+        rule_id: "EV.7.2.1",
+        section: "PLACEHOLDER — Electric / IMD Latching",
         score: 0.44,
-        status: "dropped",
-        excerpt:
-          "Synthetic demo rule: Insulation Monitoring Device faults must latch open the shutdown circuit until manually reset.",
+        text: "PLACEHOLDER (not real FS rulebook text): Mock IMD faults latch open the shutdown circuit until manually reset.",
       },
     ],
     supportedClaims: [
       {
-        id: "claim-ev1",
-        text: "TSAL must show solid green when AIRs are open and external tractive voltage is below 60 VDC [EV.4.10.1].",
-        status: "supported",
-        ruleIds: ["EV.4.10.1"],
+        claim_id: "claim-101",
+        text: "PLACEHOLDER: TSAL shows solid green when AIRs are open and external voltage is below 60 VDC [EV.4.10.1].",
+        support_score: 0.93,
+        rule_id: "EV.4.10.1",
+        source_chunk_ids: ["chunk-104"],
       },
       {
-        id: "claim-ev2",
-        text: "TSAL must flash red at 2–5 Hz whenever voltage outside the accumulator exceeds 60 VDC [EV.4.10.3].",
-        status: "supported",
-        ruleIds: ["EV.4.10.3"],
+        claim_id: "claim-102",
+        text: "PLACEHOLDER: TSAL flashes red at 2–5 Hz whenever voltage outside the accumulator exceeds 60 VDC [EV.4.10.3].",
+        support_score: 0.86,
+        rule_id: "EV.4.10.3",
+        source_chunk_ids: ["chunk-108"],
       },
     ],
     droppedClaims: [
       {
-        id: "claim-evd1",
-        text: "TSAL may be powered directly from the driver dashboard 5V USB rail.",
+        claim_id: "claim-103",
+        text: "PLACEHOLDER: TSAL may be powered directly from the driver dashboard 5V USB rail.",
         status: "dropped",
-        ruleIds: [],
+        support_score: 0.11,
+        source_chunk_ids: [],
       },
       {
-        id: "claim-evd2",
-        text: "Green indicator must blink at 1 Hz during precharge.",
+        claim_id: "claim-104",
+        text: "PLACEHOLDER: Green indicator must blink at 1 Hz during precharge.",
         status: "dropped",
-        ruleIds: [],
+        support_score: null,
+        source_chunk_ids: [],
       },
     ],
     buildAnswer: (_alpha, abstained) => {
       if (abstained) {
         return "";
       }
-      return "When the Accumulator Isolation Relays are open and voltage outside the accumulator is below 60 VDC, the TSAL must indicate solid green [EV.4.10.1]. If voltage above 60 VDC (or 25 VAC RMS) remains outside the container, the TSAL must flash red between 2 Hz and 5 Hz [EV.4.10.3].";
+      return "PLACEHOLDER ANSWER: When the Accumulator Isolation Relays are open and voltage outside the accumulator is below 60 VDC, the TSAL must indicate solid green [EV.4.10.1]. If voltage above 60 VDC remains outside the container, the TSAL must flash red between 2 Hz and 5 Hz [EV.4.10.3].";
     },
   },
   {
@@ -200,34 +206,31 @@ export const MOCK_SCENARIOS: MockScenario[] = [
     abstainAboveAlpha: 0.0,
     baseConfidence: 0.24,
     abstainReason:
-      "ABSTAINED: No rulebook section prescribes tire compound performance or race strategy. All retrieved candidate chunks fell below conformal calibration and entailment thresholds.",
+      "PLACEHOLDER ABSTAIN: No rulebook section prescribes tire compound performance or race strategy. All candidate chunks fell below conformal calibration and entailment thresholds.",
     baseChunks: [
       {
-        id: "chunk-401",
-        ruleId: "T.2.5.1",
-        section: "Chassis — Tires & Wheels",
+        chunk_id: "chunk-401",
+        rule_id: "T.2.5.1",
+        section: "PLACEHOLDER — Chassis / Tires & Wheels",
         score: 0.34,
-        status: "dropped",
-        excerpt:
-          "Synthetic demo rule: Teams must use wet tires declared during technical inspection when track is declared damp or wet.",
+        text: "PLACEHOLDER (not real FS rulebook text): Mock teams declare wet tires during technical inspection.",
       },
       {
-        id: "chunk-409",
-        ruleId: "D.4.1.1",
-        section: "Dynamic Events — Skidpad Procedure",
+        chunk_id: "chunk-409",
+        rule_id: "D.4.1.1",
+        section: "PLACEHOLDER — Dynamic Events / Skidpad Procedure",
         score: 0.29,
-        status: "dropped",
-        excerpt:
-          "Synthetic demo rule: Each team is permitted two runs with two drivers on the figure-eight skidpad course.",
+        text: "PLACEHOLDER (not real FS rulebook text): Mock each team receives two runs with two drivers on the skidpad course.",
       },
     ],
     supportedClaims: [],
     droppedClaims: [
       {
-        id: "claim-ab1",
-        text: "Soft compound rain tires reduce skidpad lap times by 8%.",
+        claim_id: "claim-401",
+        text: "PLACEHOLDER: Soft compound rain tires reduce skidpad lap times by 8%.",
         status: "dropped",
-        ruleIds: [],
+        support_score: 0.09,
+        source_chunk_ids: [],
       },
     ],
     buildAnswer: () => "",
@@ -239,109 +242,118 @@ function matchesKeyword(text: string, keyword: string): boolean {
   return new RegExp(`\\b${escaped}\\b`, "i").test(text);
 }
 
+function buildCalibration(alpha: number): Calibration {
+  const qHat = Number(Math.max(0.08, Math.min(0.45, 0.36 - alpha * 0.45)).toFixed(2));
+  return {
+    q_hat: qHat,
+    alpha,
+    n_calibration: PLACEHOLDER_N_CALIBRATION,
+    corpus_version: PLACEHOLDER_CORPUS_VERSION,
+  };
+}
+
 /**
- * Generates deterministic mock AskDemoEnvelope matching docs/api_contract.md.
+ * Generates deterministic mock AskResponse matching docs/api_contract.md v0.2.
  */
-export function resolveMockAsk(question: string, coverageAlpha: number): AskDemoEnvelope {
+export function resolveMockAsk(question: string, coverageAlpha: number): AskResponse {
   const normalized = question.trim().toLowerCase();
   const alpha = Math.min(0.95, Math.max(0.01, Number(coverageAlpha.toFixed(2))));
+  const calibration = buildCalibration(alpha);
 
   const matched =
     MOCK_SCENARIOS.find((scenario) =>
       scenario.keywords.some((kw) => matchesKeyword(normalized, kw)),
     ) ?? null;
 
-  // Custom question fallback that isn't covered by any mock scenario -> abstains cleanly
   if (!matched) {
-    const fallbackChunks: ChunkRecord[] = [
-      {
-        id: "chunk-901",
-        ruleId: "A.1.1.1",
-        section: "Administrative — General Scope",
-        score: 0.31,
-        status: "dropped",
-        excerpt:
-          "Synthetic demo rule: Technical compliance queries require explicit rulebook clause grounding in the loaded Formula Student corpus.",
-      },
-    ];
     return {
-      source: "mock",
-      abstainReason:
-        "ABSTAINED: Mock corpus has no calibrated rule evidence matching this custom query. Try one of the preset engineering questions or inspect how abstention protects against hallucination.",
-      chunks: fallbackChunks,
-      claims: [
+      answer: "",
+      cited_rule_ids: [],
+      abstained: true,
+      abstain_reason:
+        "PLACEHOLDER ABSTAIN: Mock corpus has no calibrated rule evidence matching this custom query. Try one of the preset engineering questions.",
+      confidence: 0.18,
+      coverage_alpha: alpha,
+      retained_chunks: [],
+      dropped_chunks: [
         {
-          id: "claim-ungrounded",
-          text: "No rulebook clause passed conformal retention for this query.",
-          status: "dropped",
-          ruleIds: [],
+          chunk_id: "chunk-901",
+          rule_id: "A.1.1.1",
+          score: 0.31,
+          reason: `Score 0.31 below conformal cutoff (${(1 - calibration.q_hat).toFixed(2)})`,
         },
       ],
-      response: {
-        answer: "",
-        cited_rule_ids: [],
-        retained_chunks: [],
-        dropped_claims: ["No rulebook clause passed conformal retention for this query."],
-        abstained: true,
-        confidence: 0.18,
-        coverage_alpha: alpha,
-      },
+      claims: [
+        {
+          claim_id: "claim-901",
+          text: "PLACEHOLDER: No rulebook clause passed conformal retention for this query.",
+          status: "dropped",
+          support_score: 0.18,
+          source_chunk_ids: [],
+        },
+      ],
+      calibration,
     };
   }
 
   const abstained = alpha > matched.abstainAboveAlpha;
-
-  // Adjust retained vs dropped chunks based on alpha:
-  // Lower alpha => stricter coverage guarantee (1 - alpha higher) => more chunks retained.
-  // Higher alpha => smaller prediction set => borderline chunks get pruned.
   const scoreCutoff = Math.min(0.95, 0.55 + alpha * 1.1);
-  const chunks: ChunkRecord[] = matched.baseChunks.map((chunk) => {
-    const retained = !abstained && chunk.score >= scoreCutoff;
-    return {
-      ...chunk,
-      status: retained ? "retained" : "dropped",
-    };
-  });
 
-  const retainedChunks = chunks.filter((c) => c.status === "retained");
-  const retainedRuleIds = new Set(retainedChunks.map((c) => c.ruleId));
+  const retainedChunks: RetainedChunk[] = [];
+  const droppedChunks: DroppedChunk[] = [];
 
-  const supportedClaims = abstained
-    ? []
-    : matched.supportedClaims.filter((cl) =>
-        cl.ruleIds.every((id) => retainedRuleIds.has(id)),
-      );
+  for (const chunk of matched.baseChunks) {
+    if (!abstained && chunk.score >= scoreCutoff) {
+      retainedChunks.push(chunk);
+    } else {
+      droppedChunks.push({
+        chunk_id: chunk.chunk_id,
+        rule_id: chunk.rule_id,
+        score: chunk.score,
+        reason: abstained
+          ? "Abstained: insufficient conformal quorum"
+          : `Score ${chunk.score.toFixed(2)} below cutoff ${scoreCutoff.toFixed(2)}`,
+      });
+    }
+  }
 
-  const droppedBecausePruned = abstained
-    ? matched.supportedClaims.map((cl) => ({ ...cl, status: "dropped" as const }))
-    : matched.supportedClaims
-        .filter((cl) => !cl.ruleIds.every((id) => retainedRuleIds.has(id)))
-        .map((cl) => ({ ...cl, status: "dropped" as const }));
+  const retainedRuleIds = new Set(retainedChunks.map((c) => c.rule_id));
 
-  const allDroppedClaims = [...matched.droppedClaims, ...droppedBecausePruned];
-  const claims: ClaimRecord[] = [...supportedClaims, ...allDroppedClaims];
+  const claims: Claim[] = [];
+  const citedRuleIds = new Set<string>();
 
-  const citedRuleIds = Array.from(
-    new Set(supportedClaims.flatMap((cl) => cl.ruleIds)),
-  );
+  for (const cl of matched.supportedClaims) {
+    const isSupported = !abstained && retainedRuleIds.has(cl.rule_id);
+    claims.push({
+      claim_id: cl.claim_id,
+      text: cl.text,
+      status: isSupported ? "supported" : "dropped",
+      support_score: isSupported ? cl.support_score : Number((cl.support_score * 0.35).toFixed(2)),
+      source_chunk_ids: isSupported ? cl.source_chunk_ids : [],
+    });
+    if (isSupported) {
+      citedRuleIds.add(cl.rule_id);
+    }
+  }
+
+  for (const dropped of matched.droppedClaims) {
+    claims.push(dropped);
+  }
 
   const confidence = abstained
     ? Math.max(0.12, Number((matched.baseConfidence - 0.55).toFixed(2)))
     : Number(Math.max(0.65, matched.baseConfidence - alpha * 0.25).toFixed(2));
 
   return {
-    source: "mock",
-    abstainReason: abstained ? matched.abstainReason : undefined,
-    chunks,
+    answer: matched.buildAnswer(alpha, abstained),
+    cited_rule_ids: Array.from(citedRuleIds),
+    abstained,
+    abstain_reason: abstained ? matched.abstainReason : null,
+    confidence,
+    coverage_alpha: alpha,
+    retained_chunks: retainedChunks,
+    dropped_chunks: droppedChunks.slice(0, 20),
     claims,
-    response: {
-      answer: matched.buildAnswer(alpha, abstained),
-      cited_rule_ids: citedRuleIds,
-      retained_chunks: retainedChunks.map((c) => c.id),
-      dropped_claims: allDroppedClaims.map((c) => c.text),
-      abstained,
-      confidence,
-      coverage_alpha: alpha,
-    },
+    calibration,
   };
 }
