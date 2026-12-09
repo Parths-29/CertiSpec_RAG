@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "CertiSpec RAG API",
-    "version": "0.1.0"
+    "version": "0.2.0"
   },
   "paths": {
     "/ask": {
@@ -27,6 +27,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AskResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Endpoint is not implemented",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -92,6 +102,16 @@
               }
             }
           },
+          "501": {
+            "description": "Endpoint is not implemented",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -116,6 +136,8 @@
           },
           "coverage_alpha": {
             "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
             "title": "Coverage Alpha",
             "default": 0.1
           }
@@ -139,23 +161,20 @@
             "type": "array",
             "title": "Cited Rule Ids"
           },
-          "retained_chunks": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Retained Chunks"
-          },
-          "dropped_claims": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Dropped Claims"
-          },
           "abstained": {
             "type": "boolean",
             "title": "Abstained"
+          },
+          "abstain_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Abstain Reason"
           },
           "confidence": {
             "anyOf": [
@@ -171,19 +190,161 @@
           "coverage_alpha": {
             "type": "number",
             "title": "Coverage Alpha"
+          },
+          "retained_chunks": {
+            "items": {
+              "$ref": "#/components/schemas/RetainedChunk"
+            },
+            "type": "array",
+            "title": "Retained Chunks"
+          },
+          "dropped_chunks": {
+            "items": {
+              "$ref": "#/components/schemas/DroppedChunk"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Dropped Chunks"
+          },
+          "claims": {
+            "items": {
+              "$ref": "#/components/schemas/Claim"
+            },
+            "type": "array",
+            "title": "Claims"
+          },
+          "calibration": {
+            "$ref": "#/components/schemas/Calibration"
           }
         },
         "type": "object",
         "required": [
           "answer",
           "cited_rule_ids",
-          "retained_chunks",
-          "dropped_claims",
           "abstained",
+          "abstain_reason",
           "confidence",
-          "coverage_alpha"
+          "coverage_alpha",
+          "retained_chunks",
+          "dropped_chunks",
+          "claims",
+          "calibration"
         ],
         "title": "AskResponse"
+      },
+      "Calibration": {
+        "properties": {
+          "q_hat": {
+            "type": "number",
+            "title": "Q Hat"
+          },
+          "alpha": {
+            "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Alpha"
+          },
+          "n_calibration": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "N Calibration"
+          },
+          "corpus_version": {
+            "type": "string",
+            "title": "Corpus Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "q_hat",
+          "alpha",
+          "n_calibration",
+          "corpus_version"
+        ],
+        "title": "Calibration"
+      },
+      "Claim": {
+        "properties": {
+          "claim_id": {
+            "type": "string",
+            "title": "Claim Id"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "support_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Support Score"
+          },
+          "source_chunk_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Source Chunk Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "claim_id",
+          "text",
+          "status",
+          "source_chunk_ids"
+        ],
+        "title": "Claim"
+      },
+      "DroppedChunk": {
+        "properties": {
+          "chunk_id": {
+            "type": "string",
+            "title": "Chunk Id"
+          },
+          "rule_id": {
+            "type": "string",
+            "title": "Rule Id"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "chunk_id",
+          "rule_id",
+          "score",
+          "reason"
+        ],
+        "title": "DroppedChunk"
+      },
+      "ErrorResponse": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail"
+        ],
+        "title": "ErrorResponse"
       },
       "EvalRequest": {
         "properties": {
@@ -196,6 +357,8 @@
           },
           "coverage_alpha": {
             "type": "number",
+            "exclusiveMaximum": 1.0,
+            "exclusiveMinimum": 0.0,
             "title": "Coverage Alpha",
             "default": 0.1
           }
@@ -219,23 +382,20 @@
             "type": "array",
             "title": "Cited Rule Ids"
           },
-          "retained_chunks": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Retained Chunks"
-          },
-          "dropped_claims": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Dropped Claims"
-          },
           "abstained": {
             "type": "boolean",
             "title": "Abstained"
+          },
+          "abstain_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Abstain Reason"
           },
           "confidence": {
             "anyOf": [
@@ -251,19 +411,48 @@
           "coverage_alpha": {
             "type": "number",
             "title": "Coverage Alpha"
+          },
+          "retained_chunks": {
+            "items": {
+              "$ref": "#/components/schemas/RetainedChunk"
+            },
+            "type": "array",
+            "title": "Retained Chunks"
+          },
+          "dropped_chunks": {
+            "items": {
+              "$ref": "#/components/schemas/DroppedChunk"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Dropped Chunks"
+          },
+          "claims": {
+            "items": {
+              "$ref": "#/components/schemas/Claim"
+            },
+            "type": "array",
+            "title": "Claims"
+          },
+          "calibration": {
+            "$ref": "#/components/schemas/Calibration"
           }
         },
         "type": "object",
         "required": [
           "answer",
           "cited_rule_ids",
-          "retained_chunks",
-          "dropped_claims",
           "abstained",
+          "abstain_reason",
           "confidence",
-          "coverage_alpha"
+          "coverage_alpha",
+          "retained_chunks",
+          "dropped_chunks",
+          "claims",
+          "calibration"
         ],
-        "title": "EvalResponse"
+        "title": "EvalResponse",
+        "description": "Evaluation result envelope uses the same evidence contract as /ask."
       },
       "HTTPValidationError": {
         "properties": {
@@ -277,6 +466,39 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "RetainedChunk": {
+        "properties": {
+          "chunk_id": {
+            "type": "string",
+            "title": "Chunk Id"
+          },
+          "rule_id": {
+            "type": "string",
+            "title": "Rule Id"
+          },
+          "section": {
+            "type": "string",
+            "title": "Section"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "score": {
+            "type": "number",
+            "title": "Score"
+          }
+        },
+        "type": "object",
+        "required": [
+          "chunk_id",
+          "rule_id",
+          "section",
+          "text",
+          "score"
+        ],
+        "title": "RetainedChunk"
       },
       "ValidationError": {
         "properties": {

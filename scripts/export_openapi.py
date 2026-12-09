@@ -1,4 +1,5 @@
 """Export the FastAPI schema to docs/openapi.json."""
+
 import json
 import sys
 from pathlib import Path
