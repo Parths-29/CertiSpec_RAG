@@ -1,28 +1,33 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { askQuestion, isMockMode } from "../api/client";
+import { ApiError, askQuestion, getApiBaseUrl, isMockMode } from "../api/client";
 import { AnswerWithCitations } from "../components/AnswerWithCitations";
 import { ConfidenceMeter } from "../components/ConfidenceMeter";
 import { MOCK_SCENARIOS } from "../mocks/askMocks";
-import type { AskDemoEnvelope } from "../types/api";
+import type { AskResponse } from "../types/api";
 
 export function AskPage() {
   const [question, setQuestion] = useState(MOCK_SCENARIOS[0].question);
   const [alpha, setAlpha] = useState(0.1);
   const [selectedRuleId, setSelectedRuleId] = useState<string | null>(null);
-  const [result, setResult] = useState<AskDemoEnvelope | null>(null);
+  const [result, setResult] = useState<AskResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notImplementedDetail, setNotImplementedDetail] = useState<string | null>(
+    null,
+  );
 
   const mock = isMockMode();
 
   async function executeQuery(nextQuestion: string, nextAlpha: number) {
     if (!nextQuestion.trim()) {
       setError("Please enter an engineering rulebook question before submitting.");
+      setNotImplementedDetail(null);
       return;
     }
 
     setLoading(true);
     setError(null);
+    setNotImplementedDetail(null);
     setSelectedRuleId(null);
 
     try {
@@ -32,11 +37,16 @@ export function AskPage() {
       });
       setResult(data);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Request failed while contacting the API.",
-      );
+      setResult(null);
+      if (err instanceof ApiError && err.status === 501) {
+        setNotImplementedDetail(err.detail);
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Request failed while contacting the API.",
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -67,11 +77,6 @@ export function AskPage() {
     setSelectedRuleId((prev) => (prev === ruleId ? null : ruleId));
   }
 
-  const retainedChunks =
-    result?.chunks.filter((c) => c.status === "retained") ?? [];
-  const droppedChunks =
-    result?.chunks.filter((c) => c.status === "dropped") ?? [];
-
   return (
     <div className="stack-lg">
       <section className="box stack-md" aria-labelledby="ask-heading">
@@ -85,20 +90,26 @@ export function AskPage() {
           }}
         >
           <div>
-            <span className="eyebrow">Interactive Demo</span>
+            <span className="eyebrow">Contract v0.2 Demo</span>
             <h1 id="ask-heading" className="page-title" style={{ marginBottom: 0 }}>
               Ask CertiSpec-RAG
             </h1>
           </div>
           <span className="tag">
-            {mock ? "MOCK CONTRACT ACTIVE" : "LIVE BACKEND MODE"}
+            {mock ? "PLACEHOLDER MOCK ACTIVE" : `LIVE API (${getApiBaseUrl()})`}
           </span>
         </div>
+
+        {mock && (
+          <p className="mono" style={{ fontSize: "0.78rem" }}>
+            PLACEHOLDER DATA: Mock rule IDs and excerpts are synthetic demo placeholders, not real Formula Student rulebook text.
+          </p>
+        )}
 
         {/* Presets */}
         <div className="stack-sm">
           <span className="field-label" style={{ marginBottom: 0 }}>
-            Preset Rulebook Queries
+            Preset Queries
           </span>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
             {MOCK_SCENARIOS.map((preset) => (
@@ -143,7 +154,8 @@ export function AskPage() {
                 Miscoverage Alpha (<span className="no-upper">α</span>)
               </label>
               <span className="mono" style={{ fontWeight: 700 }}>
-                α = {alpha.toFixed(2)} · Target Coverage ≥ {Math.round((1 - alpha) * 100)}%
+                <span className="no-upper">α</span> = {alpha.toFixed(2)} · Target Coverage ≥{" "}
+                {Math.round((1 - alpha) * 100)}%
               </span>
             </div>
 
@@ -178,24 +190,74 @@ export function AskPage() {
             </button>
             {!mock && (
               <span className="mono" style={{ fontSize: "0.8rem" }}>
-                Adjust α and click Run Query to send POST /ask.
+                Adjust <span className="no-upper">α</span> and click Run Query to send POST /ask.
               </span>
             )}
           </div>
         </form>
       </section>
 
-      {error && (
+      {/* Loading State */}
+      {loading && (
+        <section className="box stack-sm" role="status" aria-live="polite">
+          <span className="tag">LOADING</span>
+          <h2 style={{ fontSize: "1.25rem" }}>Querying verification pipeline...</h2>
+          <p className="mono" style={{ fontSize: "0.85rem" }}>
+            Sending POST /ask with coverage_alpha={alpha.toFixed(2)}.
+          </p>
+        </section>
+      )}
+
+      {/* 501 Not Implemented State */}
+      {!loading && notImplementedDetail !== null && (
+        <section
+          className="box-inverted stack-md"
+          role="status"
+          aria-labelledby="not-impl-heading"
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "0.5rem",
+            }}
+          >
+            <span className="tag tag-inv">HTTP 501 · NOT IMPLEMENTED</span>
+            <span className="mono" style={{ fontSize: "0.8rem" }}>
+              POST {getApiBaseUrl()}/ask
+            </span>
+          </div>
+          <h2 id="not-impl-heading" style={{ fontSize: "1.65rem" }}>
+            Backend returned 501 Not Implemented.
+          </h2>
+          <p>
+            The FastAPI server responded with{" "}
+            <code>{`{"detail": "${notImplementedDetail}"}`}</code>. Per{" "}
+            <code>docs/api_contract.md</code> (v0.2), <code>/ask</code> is currently an
+            intentional stub until the retrieval and conformal pipeline is wired in.
+          </p>
+          <p className="mono" style={{ fontSize: "0.82rem" }}>
+            To preview the full UI with v0.2 placeholder fixtures, set{" "}
+            <code>VITE_USE_MOCK=true</code> (or omit it) in <code>web/.env.local</code>.
+          </p>
+        </section>
+      )}
+
+      {/* General Error State */}
+      {!loading && error && (
         <div className="notice-banner" role="alert">
           ERROR: {error}
         </div>
       )}
 
-      {result && (
+      {/* Result View (v0.2 AskResponse) */}
+      {!loading && result && (
         <section className="ask-layout" aria-label="Verification results">
-          {/* Left Column: Answer / Abstained, Confidence, Claims */}
+          {/* Left Column: Answer / Abstained, Calibration, Confidence, Claims */}
           <div className="stack-md">
-            {result.response.abstained ? (
+            {result.abstained ? (
               <article className="box-inverted stack-md" role="status">
                 <div
                   style={{
@@ -208,19 +270,30 @@ export function AskPage() {
                 >
                   <span className="tag tag-inv">STATUS: ABSTAINED</span>
                   <span className="mono" style={{ fontSize: "0.8rem" }}>
-                    coverage_alpha = {result.response.coverage_alpha.toFixed(2)}
+                    coverage_alpha = {result.coverage_alpha.toFixed(2)}
                   </span>
                 </div>
                 <h2 style={{ fontSize: "1.75rem" }}>
                   Refused to generate an unverified answer.
                 </h2>
                 <p>
-                  {result.abstainReason ??
+                  {result.abstain_reason ??
                     "Insufficient conformal evidence or claim verification failed."}
                 </p>
-                <p className="mono" style={{ fontSize: "0.8rem" }}>
-                  Zero unsupported statements emitted. Lower α or rephrase toward an explicit rule clause.
-                </p>
+                <div
+                  className="mono"
+                  style={{
+                    borderTop: "2px solid var(--cream)",
+                    paddingTop: "0.75rem",
+                    fontSize: "0.75rem",
+                    wordBreak: "break-word",
+                  }}
+                >
+                  CALIBRATION: q_hat={result.calibration.q_hat.toFixed(2)} ·{" "}
+                  <span className="no-upper">α</span>={result.calibration.alpha.toFixed(2)} ·
+                  n_calibration={result.calibration.n_calibration} · corpus_version=
+                  {result.calibration.corpus_version}
+                </div>
               </article>
             ) : (
               <article className="box stack-md" aria-labelledby="answer-heading">
@@ -237,28 +310,40 @@ export function AskPage() {
                     Verified Answer
                   </h2>
                   <span className="tag">
-                    ANSWERED · <span className="no-upper">α</span>={result.response.coverage_alpha.toFixed(2)}
+                    ANSWERED · <span className="no-upper">α</span>=
+                    {result.coverage_alpha.toFixed(2)}
                   </span>
                 </div>
 
                 <AnswerWithCitations
-                  answer={result.response.answer}
-                  citedRuleIds={result.response.cited_rule_ids}
+                  answer={result.answer}
+                  citedRuleIds={result.cited_rule_ids}
                   selectedRuleId={selectedRuleId}
                   onSelectRule={handleToggleRule}
                 />
 
-                <p className="mono" style={{ fontSize: "0.75rem" }}>
-                  Click any rule tag above to highlight its source chunk in the evidence panel.
-                </p>
+                <div
+                  className="mono"
+                  style={{
+                    borderTop: "2px solid var(--navy)",
+                    paddingTop: "0.75rem",
+                    fontSize: "0.75rem",
+                    wordBreak: "break-word",
+                  }}
+                >
+                  CALIBRATION: q_hat={result.calibration.q_hat.toFixed(2)} ·{" "}
+                  <span className="no-upper">α</span>={result.calibration.alpha.toFixed(2)} ·
+                  n_calibration={result.calibration.n_calibration} · corpus_version=
+                  {result.calibration.corpus_version}
+                </div>
               </article>
             )}
 
             {/* Confidence Meter */}
             <article className="box">
               <ConfidenceMeter
-                confidence={result.response.confidence}
-                abstained={result.response.abstained}
+                confidence={result.confidence}
+                abstained={result.abstained}
               />
             </article>
 
@@ -278,19 +363,19 @@ export function AskPage() {
                 </h2>
                 <span className="mono" style={{ fontSize: "0.8rem", fontWeight: 700 }}>
                   {result.claims.filter((c) => c.status === "supported").length} SUPPORTED /{" "}
-                  {result.claims.filter((c) => c.status === "dropped").length} DROPPED
+                  {result.claims.filter((c) => c.status !== "supported").length} DROPPED
                 </span>
               </div>
 
               {result.claims.length === 0 ? (
-                <p className="mono">No candidate claims generated.</p>
+                <p className="mono">No candidate claims emitted.</p>
               ) : (
                 <div className="stack-sm">
                   {result.claims.map((claim) => {
                     const isSupported = claim.status === "supported";
                     return (
                       <div
-                        key={claim.id}
+                        key={claim.claim_id}
                         className={`claim-item ${isSupported ? "" : "inverted"}`}
                       >
                         <div
@@ -298,17 +383,22 @@ export function AskPage() {
                             display: "flex",
                             justifyContent: "space-between",
                             alignItems: "center",
+                            flexWrap: "wrap",
                             gap: "0.5rem",
                           }}
                         >
                           <span className={`tag ${isSupported ? "" : "tag-inv"}`}>
-                            {isSupported ? "SUPPORTED" : "DROPPED"}
+                            {claim.status.toUpperCase()}
                           </span>
-                          {claim.ruleIds.length > 0 && (
-                            <span className="mono" style={{ fontSize: "0.75rem" }}>
-                              {claim.ruleIds.join(", ")}
-                            </span>
-                          )}
+                          <span className="mono" style={{ fontSize: "0.75rem" }}>
+                            {claim.claim_id}
+                            {claim.support_score != null
+                              ? ` · support ${claim.support_score.toFixed(2)}`
+                              : " · support n/a"}
+                            {claim.source_chunk_ids.length > 0
+                              ? ` · ${claim.source_chunk_ids.join(", ")}`
+                              : ""}
+                          </span>
                         </div>
                         <p style={{ fontSize: "0.95rem" }}>{claim.text}</p>
                       </div>
@@ -344,26 +434,27 @@ export function AskPage() {
               )}
             </div>
 
-            {/* Retained */}
+            {/* Retained Chunks */}
             <div className="stack-sm">
               <div
                 className="mono"
                 style={{ fontSize: "0.8rem", fontWeight: 700, textTransform: "uppercase" }}
               >
-                Retained by Conformal Filter ({retainedChunks.length})
+                Retained Chunks ({result.retained_chunks.length})
               </div>
-              {retainedChunks.length === 0 ? (
+              {result.retained_chunks.length === 0 ? (
                 <div className="chunk-item">
                   <p className="mono" style={{ fontSize: "0.82rem" }}>
-                    0 chunks retained at α={result.response.coverage_alpha.toFixed(2)}.
+                    0 chunks retained at <span className="no-upper">α</span>=
+                    {result.coverage_alpha.toFixed(2)}.
                   </p>
                 </div>
               ) : (
-                retainedChunks.map((chunk) => {
-                  const isHighlighted = selectedRuleId === chunk.ruleId;
+                result.retained_chunks.map((chunk) => {
+                  const isHighlighted = selectedRuleId === chunk.rule_id;
                   return (
                     <div
-                      key={chunk.id}
+                      key={chunk.chunk_id}
                       className={`chunk-item stack-sm ${isHighlighted ? "highlighted" : ""}`}
                     >
                       <div
@@ -376,39 +467,39 @@ export function AskPage() {
                         }}
                       >
                         <span className={`tag ${isHighlighted ? "tag-inv" : ""}`}>
-                          {chunk.ruleId}
+                          {chunk.rule_id}
                         </span>
                         <span className="mono" style={{ fontSize: "0.75rem" }}>
-                          {chunk.id} · score {chunk.score.toFixed(2)}
+                          {chunk.chunk_id} · score {chunk.score.toFixed(2)}
                         </span>
                       </div>
                       <div className="mono" style={{ fontSize: "0.75rem", fontWeight: 700 }}>
                         {chunk.section}
                       </div>
-                      <p style={{ fontSize: "0.88rem" }}>{chunk.excerpt}</p>
+                      <p style={{ fontSize: "0.88rem" }}>{chunk.text}</p>
                     </div>
                   );
                 })
               )}
             </div>
 
-            {/* Dropped */}
+            {/* Dropped Chunks */}
             <div className="stack-sm">
               <div
                 className="mono"
                 style={{ fontSize: "0.8rem", fontWeight: 700, textTransform: "uppercase" }}
               >
-                Dropped Chunks ({droppedChunks.length})
+                Dropped Chunks ({result.dropped_chunks.length})
               </div>
-              {droppedChunks.length === 0 ? (
+              {result.dropped_chunks.length === 0 ? (
                 <div className="chunk-item dropped">
                   <p className="mono" style={{ fontSize: "0.82rem" }}>
                     No candidate chunks dropped.
                   </p>
                 </div>
               ) : (
-                droppedChunks.map((chunk) => (
-                  <div key={chunk.id} className="chunk-item dropped stack-sm">
+                result.dropped_chunks.map((chunk) => (
+                  <div key={chunk.chunk_id} className="chunk-item dropped stack-sm">
                     <div
                       style={{
                         display: "flex",
@@ -418,15 +509,14 @@ export function AskPage() {
                         flexWrap: "wrap",
                       }}
                     >
-                      <span className="tag">DROPPED · {chunk.ruleId}</span>
+                      <span className="tag">DROPPED · {chunk.rule_id}</span>
                       <span className="mono" style={{ fontSize: "0.75rem" }}>
-                        {chunk.id} · score {chunk.score.toFixed(2)}
+                        {chunk.chunk_id} · score {chunk.score.toFixed(2)}
                       </span>
                     </div>
-                    <div className="mono" style={{ fontSize: "0.75rem", fontWeight: 700 }}>
-                      {chunk.section}
-                    </div>
-                    <p style={{ fontSize: "0.85rem" }}>{chunk.excerpt}</p>
+                    <p className="mono" style={{ fontSize: "0.8rem" }}>
+                      Reason: {chunk.reason}
+                    </p>
                   </div>
                 ))
               )}
