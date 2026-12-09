@@ -24,4 +24,4 @@ The top-level packages and folders are placeholders for planned work. See [API c
 
 ## Development
 
-Requires Python 3.11. Install with `make install`; run `make test` and `make lint`.
+Requires Python 3.11. Install with `make install`; run `make test` and `make lint`. On Windows PowerShell, use `./scripts/tasks.ps1 -Task test`, `-Task lint`, `-Task openapi`, or `-Task download-rules` (optional `-Year` and `-Version`; defaults to 2026 v1.0).
