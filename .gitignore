@@ -16,3 +16,6 @@ _references/
 data/raw/**
 !data/raw/.gitkeep
 !data/raw/MANIFEST.json
+
+data/processed/
+data/indexes/
