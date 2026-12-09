@@ -1,0 +1,36 @@
+{
+  "files": [
+    {
+      "file": "FS-Rules_2024_v1.1.pdf",
+      "version": "2024 v1.1",
+      "sha256": "2fb4b6f0fa8502c8072819278829c5243c63fdf4a4aebcca713203495ed6a0cc",
+      "pages": 136,
+      "source_url": "https://formulastudent.de/fileadmin/user_upload/all/2024/rules/FS-Rules_2024_v1.1.pdf",
+      "date": "2026-12-09"
+    },
+    {
+      "file": "FS-Rules_2025_v1.1.pdf",
+      "version": "2025 v1.1",
+      "sha256": "44cc884adf0dc71fa8b36d472f420dc8b357239dd3979d0ccbc8e88fb76581eb",
+      "pages": 133,
+      "source_url": "https://www.formulastudent.de/fileadmin/user_upload/all/2025/rules/FS-Rules_2025_v1.1.pdf",
+      "date": "2026-12-09"
+    },
+    {
+      "file": "FS-Rules_2026_v1.0.pdf",
+      "version": "2026 v1.0",
+      "sha256": "dbf4a0d1e12e6d751aae55125e66651e944c5ebf63e44c7f7ea04c291bbefab8",
+      "pages": 135,
+      "source_url": "https://www.formulastudent.de/fileadmin/user_upload/all/2026/rules/FS-Rules_2026_v1.0.pdf",
+      "date": "2026-12-09"
+    },
+    {
+      "file": "FS-Rules_2026_v1.1.pdf",
+      "version": "2026 v1.1",
+      "sha256": "ade9f764e75301ffaab006e8bf2a9df84620da0db7f14a804fd89da3b7f89afa",
+      "pages": 135,
+      "source_url": "https://www.formulastudent.de/fileadmin/user_upload/all/2026/rules/FS-Rules_2026_v1.1.pdf",
+      "date": "2026-12-09"
+    }
+  ]
+}
