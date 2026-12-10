@@ -19,6 +19,29 @@ PROCESSED_DIR = ROOT / "data" / "processed"
 INDEX_DIR = ROOT / "data" / "indexes"
 
 
+def is_retrieval_eligible(chunk: dict[str, Any]) -> bool:
+    """Short heading-like chunks stay in source files but are excluded from retrieval."""
+    return not bool(chunk.get("is_heading_like", int(chunk.get("token_count", 0)) < 10))
+
+
+def is_qa_eligible(chunk: dict[str, Any]) -> bool:
+    """QA generation should use the same threshold and retain all other rule chunks."""
+    return is_retrieval_eligible(chunk)
+
+
+def embedding_text(chunk: dict[str, Any], mode: str = "plain") -> str:
+    text = str(chunk["text"])
+    if mode == "plain":
+        return text
+    if mode != "augmented":
+        raise ValueError(f"Unknown embedding text mode: {mode}")
+    section_path = chunk.get("section_path", [])
+    sections = [str(part) for part in section_path if str(part).strip()]
+    parent_heading = sections[-1] if sections else ""
+    context = " > ".join(sections)
+    return f"{context}\nParent heading: {parent_heading}\nRule: {text}".strip()
+
+
 def tokenize(text: str) -> list[str]:
     return TOKEN_RE.findall(text.lower())
 
@@ -101,13 +124,18 @@ class HybridRetriever:
         chunks: Sequence[dict[str, Any]],
         data_path: Path | None = None,
         index_root: Path = INDEX_DIR,
+        embedding_mode: str = "plain",
     ) -> None:
+        chunks = [chunk for chunk in chunks if is_retrieval_eligible(chunk)]
         if not chunks:
             raise ValueError(f"No chunks available for corpus {version}")
         self.version = version
         self.chunks = list(chunks)
         self.data_path = data_path
         self.index_root = index_root
+        if embedding_mode not in {"plain", "augmented"}:
+            raise ValueError(f"Unknown embedding text mode: {embedding_mode}")
+        self.embedding_mode = embedding_mode
         self.bm25 = BM25Index([str(chunk["text"]) for chunk in self.chunks])
         self._faiss: Any = None
         self._encoder: Any = None
@@ -118,6 +146,7 @@ class HybridRetriever:
         version: str,
         data_dir: Path = PROCESSED_DIR,
         index_root: Path = INDEX_DIR,
+        embedding_mode: str = "plain",
     ) -> HybridRetriever:
         chunks_path = data_dir / f"chunks_{version}.jsonl"
         return cls(
@@ -125,6 +154,7 @@ class HybridRetriever:
             chunks=read_chunks(version, data_dir),
             data_path=chunks_path,
             index_root=index_root,
+            embedding_mode=embedding_mode,
         )
 
     def _corpus_hash(self) -> str:
@@ -148,7 +178,7 @@ class HybridRetriever:
 
         self._faiss = faiss
         self._encoder = SentenceTransformer(MODEL_NAME)
-        directory = self.index_root / self.version
+        directory = self.index_root / self.version / self.embedding_mode
         index_path = directory / "dense.faiss"
         metadata_path = directory / "metadata.json"
         corpus_hash = self._corpus_hash()
@@ -161,6 +191,7 @@ class HybridRetriever:
             and index_path.exists()
             and metadata.get("chunks_sha256") == corpus_hash
             and metadata.get("model") == MODEL_NAME
+            and metadata.get("embedding_mode") == self.embedding_mode
             and metadata.get("count") == len(self.chunks)
         )
         if valid:
@@ -169,7 +200,7 @@ class HybridRetriever:
 
         directory.mkdir(parents=True, exist_ok=True)
         embeddings = self._encoder.encode(
-            [str(chunk["text"]) for chunk in self.chunks],
+            [embedding_text(chunk, self.embedding_mode) for chunk in self.chunks],
             batch_size=32,
             show_progress_bar=True,
             normalize_embeddings=True,
@@ -186,6 +217,7 @@ class HybridRetriever:
                 {
                     "version": self.version,
                     "model": MODEL_NAME,
+                    "embedding_mode": self.embedding_mode,
                     "count": len(self.chunks),
                     "chunks_sha256": corpus_hash,
                 },
@@ -196,14 +228,14 @@ class HybridRetriever:
         )
         self._faiss_index = index
 
-    def search_many(
+    def rank_many(
         self,
         queries: Sequence[str],
         k: int = 5,
         candidate_pool: int = 50,
         rebuild_index: bool = False,
         show_progress: bool = False,
-    ) -> list[list[dict[str, Any]]]:
+    ) -> dict[str, list[list[dict[str, Any]]]]:
         self._load_dense_index(rebuild=rebuild_index)
         import numpy as np
 
@@ -220,19 +252,43 @@ class HybridRetriever:
         _, dense_ids = self._faiss_index.search(query_vectors, pool)
 
         results: list[list[dict[str, Any]]] = []
+        dense_results: list[list[dict[str, Any]]] = []
+        bm25_results: list[list[dict[str, Any]]] = []
         for row_index, bm25_ranking in enumerate(bm25_rankings):
             dense_ranking = [int(index) for index in dense_ids[row_index] if int(index) >= 0]
             fused = reciprocal_rank_fusion([bm25_ranking, dense_ranking])
-            results.append(
-                [
+
+            def materialize(ranking: Sequence[int], scores: Sequence[float] | None = None):
+                return [
                     {
                         **self.chunks[index],
-                        "score": score,
+                        "score": scores[position] if scores else 1.0 / (position + 1),
                     }
-                    for index, score in fused[:k]
+                    for position, index in enumerate(ranking[:k])
                 ]
+
+            results.append(
+                materialize([index for index, _ in fused], [score for _, score in fused])
             )
-        return results
+            dense_results.append(materialize(dense_ranking))
+            bm25_results.append(materialize(bm25_ranking))
+        return {"dense": dense_results, "bm25": bm25_results, "fused": results}
+
+    def search_many(
+        self,
+        queries: Sequence[str],
+        k: int = 5,
+        candidate_pool: int = 50,
+        rebuild_index: bool = False,
+        show_progress: bool = False,
+    ) -> list[list[dict[str, Any]]]:
+        return self.rank_many(
+            queries,
+            k=k,
+            candidate_pool=candidate_pool,
+            rebuild_index=rebuild_index,
+            show_progress=show_progress,
+        )["fused"]
 
     def search(
         self,
@@ -244,5 +300,4 @@ class HybridRetriever:
             [query],
             k=k,
             rebuild_index=rebuild_index,
-            show_progress=False,
         )[0]

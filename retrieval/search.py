@@ -13,10 +13,11 @@ def main() -> None:
     parser.add_argument("--version", required=True, help="Corpus version, e.g. 2026_v1.1")
     parser.add_argument("--k", type=int, default=5)
     parser.add_argument("--rebuild-index", action="store_true")
+    parser.add_argument("--embedding-text", choices=("plain", "augmented"), default="plain")
     parser.add_argument("query", nargs="+")
     args = parser.parse_args()
 
-    retriever = HybridRetriever.from_version(args.version)
+    retriever = HybridRetriever.from_version(args.version, embedding_mode=args.embedding_text)
     query = " ".join(args.query)
     results = retriever.search(query, k=args.k, rebuild_index=args.rebuild_index)
     for result in results:
