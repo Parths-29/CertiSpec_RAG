@@ -11,6 +11,13 @@ from ingest.parse_rules import (
     parse_rules_from_pages,
     token_count,
 )
+from qa.splits import (
+    build_rule_assignments,
+    changed_rule_ids,
+    family_partition,
+    rule_family,
+    rule_partition,
+)
 from retrieval.hybrid import (
     BM25Index,
     HybridRetriever,
@@ -19,6 +26,7 @@ from retrieval.hybrid import (
     is_retrieval_eligible,
     reciprocal_rank_fusion,
 )
+from scripts.validate_ingest import continuity_gaps, is_unmatched_id_line
 
 
 def test_observed_rule_id_patterns_match_and_normalize() -> None:
@@ -203,3 +211,58 @@ def test_table_of_contents_does_not_start_rule_parsing() -> None:
     assert len(chunks) == 1
     assert chunks[0]["page"] == 2
     assert chunks[0]["text"] == "Body text."
+
+
+def test_continuity_gap_check_flags_deliberately_missing_rule() -> None:
+    chunks = [
+        {"rule_id": "T3.1.1"},
+        {"rule_id": "T3.1.2"},
+        {"rule_id": "T3.1.4"},
+    ]
+
+    assert continuity_gaps(chunks) == [("T3.1", [3])]
+
+
+def test_unmatched_id_line_check_flags_malformed_id_shaped_line() -> None:
+    assert is_unmatched_id_line("T3.1.4). continuation of another sentence")
+    assert not is_unmatched_id_line("T3.1.4 A valid rule start")
+    assert not is_unmatched_id_line("A regular unnumbered sentence")
+
+
+def test_rule_family_partitions_are_stable_and_group_siblings() -> None:
+    assert rule_family("T3.2.4") == "T3.2"
+    assert rule_partition("T3.2.1") == rule_partition("T3.2.4")
+    assert family_partition("T3.2") == family_partition("T3.2")
+    assert rule_partition("A1.1.1") == rule_partition("A1.1.1")
+
+
+def test_calibration_pool_is_split_half_by_rule_and_version_invariant() -> None:
+    family = next(
+        f"T{number}.2"
+        for number in range(1, 100)
+        if family_partition(f"T{number}.2") == "calib_iid_pool"
+    )
+    shared_rules = {f"{family}.{number}" for number in range(1, 11)}
+    assignments = build_rule_assignments(shared_rules)
+    other_version_rules = build_rule_assignments(shared_rules | {f"{family}.11"})
+
+    assert sum(value == "calibration" for value in assignments.values()) == 5
+    assert sum(value == "test_iid" for value in assignments.values()) == 5
+    assert all(assignments[rule_id] == other_version_rules[rule_id] for rule_id in shared_rules)
+
+
+def test_temporal_rules_require_exact_changelog_rule_match() -> None:
+    temporal, reliability = changed_rule_ids(
+        [
+            {"rule": "T3.2.1", "change": "Changed wording"},
+            {"rule": "T3.2.1", "change": "Another change"},
+            {"rule": "D", "change": "Section moved"},
+            {"rule": "T3.2.9", "change": "Removed"},
+        ],
+        {"T3.2.1"},
+    )
+
+    assert temporal == {"T3.2.1"}
+    assert reliability["unique_changelog_rule_ids"] == 2
+    assert reliability["matched_current_rule_ids"] == 1
+    assert reliability["match_rate"] == 0.5

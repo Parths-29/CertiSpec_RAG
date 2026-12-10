@@ -33,13 +33,18 @@ def read_jsonl(path: Path) -> list[dict[str, object]]:
         return [json.loads(line) for line in stream if line.strip()]
 
 
+def is_unmatched_id_line(line: str) -> bool:
+    """Return whether an ID-shaped line fails the observed rule-start regex."""
+    return bool(ID_LIKE_RE.match(line) and not RULE_START_RE.match(line))
+
+
 def unmatched_id_lines(pdf_path: Path) -> list[tuple[int, str]]:
     unmatched: list[tuple[int, str]] = []
     with pdfplumber.open(pdf_path) as pdf:
         for page_no, page in enumerate(pdf.pages, start=1):
             lines = clean_page_lines(page.extract_text(x_tolerance=2, y_tolerance=3) or "")
             for line in lines:
-                if ID_LIKE_RE.match(line) and not RULE_START_RE.match(line):
+                if is_unmatched_id_line(line):
                     unmatched.append((page_no, line))
     return unmatched
 
