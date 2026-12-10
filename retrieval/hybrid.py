@@ -240,7 +240,11 @@ class HybridRetriever:
         import numpy as np
 
         pool = min(max(k, candidate_pool), len(self.chunks))
-        bm25_rankings = [self.bm25.rank(query, pool) for query in queries]
+        bm25_score_rows = [self.bm25.scores(query) for query in queries]
+        bm25_rankings = [
+            sorted(range(len(scores)), key=lambda index: (-scores[index], index))[:pool]
+            for scores in bm25_score_rows
+        ]
         query_vectors = self._encoder.encode(
             [QUERY_PREFIX + query for query in queries],
             batch_size=32,
@@ -249,7 +253,7 @@ class HybridRetriever:
             convert_to_numpy=True,
         )
         query_vectors = np.asarray(query_vectors, dtype="float32")
-        _, dense_ids = self._faiss_index.search(query_vectors, pool)
+        dense_scores, dense_ids = self._faiss_index.search(query_vectors, pool)
 
         results: list[list[dict[str, Any]]] = []
         dense_results: list[list[dict[str, Any]]] = []
@@ -257,21 +261,29 @@ class HybridRetriever:
         for row_index, bm25_ranking in enumerate(bm25_rankings):
             dense_ranking = [int(index) for index in dense_ids[row_index] if int(index) >= 0]
             fused = reciprocal_rank_fusion([bm25_ranking, dense_ranking])
+            dense_score_map = {
+                int(index): float(score)
+                for index, score in zip(dense_ids[row_index], dense_scores[row_index], strict=True)
+                if int(index) >= 0
+            }
 
-            def materialize(ranking: Sequence[int], scores: Sequence[float] | None = None):
+            def materialize(ranking: Sequence[int], score_map: dict[int, float]):
                 return [
                     {
                         **self.chunks[index],
-                        "score": scores[position] if scores else 1.0 / (position + 1),
+                        "score": score_map.get(index, 0.0),
                     }
-                    for position, index in enumerate(ranking[:k])
+                    for index in ranking[:k]
                 ]
 
-            results.append(
-                materialize([index for index, _ in fused], [score for _, score in fused])
+            results.append(materialize([index for index, _ in fused], dict(fused)))
+            dense_results.append(materialize(dense_ranking, dense_score_map))
+            bm25_results.append(
+                materialize(
+                    bm25_ranking,
+                    {index: bm25_score_rows[row_index][index] for index in bm25_ranking},
+                )
             )
-            dense_results.append(materialize(dense_ranking))
-            bm25_results.append(materialize(bm25_ranking))
         return {"dense": dense_results, "bm25": bm25_results, "fused": results}
 
     def search_many(
