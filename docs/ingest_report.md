@@ -14,9 +14,9 @@ IDs are whitespace-normalized (for example A 1.1.1 becomes A1.1.1). Parse failur
 
 ## Per-version summary
 
-| Corpus version | Chunks | Unique rule IDs | Changelog rows | Candidate IDs | Parse failures | Parse failure rate | Missing-ID chunks | Tokens min / median / p95 / max |
-|---|---:|---:|---:|---:|---:|---:|---:|---|
-| 2024_v1.1 | 1284 | 1279 | 178 | 1751 | 0 | 0.00% | 0 | 5 / 28 / 85 / 261 |
+| Corpus version | Chunks | Unique rule IDs | Changelog rows | Candidate IDs | Parse failures | Parse failure rate | Missing-ID chunks | Heading-like (<10 tokens) | Tokens min / median / p95 / max |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 2024_v1.1 | 1284 | 1279 | 178 | 1751 | 0 | 0.00% | 0 | 39 | 5 / 28 / 85 / 261 |
 
 ### 2024_v1.1 token-length distribution
 
@@ -137,7 +137,7 @@ IDs are whitespace-normalized (for example A 1.1.1 becomes A1.1.1). Parse failur
 `T7.2.5`, `T7.2.6`, `T7.2.7`, `T7.2.8`, `T7.2.9`, `T7.3.1`, `T7.3.2`, `T7.3.3`, `T7.3.4`, `T7.3.5`, `T8.1.1`, `T8.2.1`
 `T8.2.2`, `T8.2.3`, `T8.2.4`, `T8.3.1`, `T8.3.2`, `T9.1.1`, `T9.2.1`
 
-| 2025_v1.1 | 1251 | 1246 | 149 | 1709 | 0 | 0.00% | 0 | 5 / 28 / 87 / 247 |
+| 2025_v1.1 | 1251 | 1246 | 149 | 1709 | 0 | 0.00% | 0 | 42 | 5 / 28 / 87 / 247 |
 
 ### 2025_v1.1 token-length distribution
 
@@ -255,7 +255,7 @@ IDs are whitespace-normalized (for example A 1.1.1 becomes A1.1.1). Parse failur
 `T7.3.3`, `T7.3.4`, `T7.3.5`, `T8.1.1`, `T8.2.1`, `T8.2.2`, `T8.2.3`, `T8.2.4`, `T8.3.1`, `T8.3.2`, `T9.1.1`, `T9.1.10`
 `T9.1.2`, `T9.1.3`, `T9.1.4`, `T9.1.5`, `T9.1.6`, `T9.1.7`, `T9.1.8`, `T9.1.9`, `T9.2.1`, `T9.3.1`
 
-| 2026_v1.0 | 1257 | 1252 | 135 | 1716 | 0 | 0.00% | 0 | 3 / 29 / 86 / 261 |
+| 2026_v1.0 | 1257 | 1252 | 135 | 1716 | 0 | 0.00% | 0 | 43 | 3 / 29 / 86 / 261 |
 
 ### 2026_v1.0 token-length distribution
 
@@ -374,7 +374,7 @@ IDs are whitespace-normalized (for example A 1.1.1 becomes A1.1.1). Parse failur
 `T8.2.4`, `T8.3.1`, `T8.3.2`, `T9.1.1`, `T9.1.2`, `T9.2.1`, `T9.2.2`, `T9.2.3`, `T9.3.1`, `T9.3.2`, `T9.3.3`, `T9.3.4`
 `T9.3.5`, `T9.3.6`, `T9.3.7`, `T9.4.1`
 
-| 2026_v1.1 | 1262 | 1256 | 159 | 1722 | 0 | 0.00% | 0 | 3 / 29 / 86 / 261 |
+| 2026_v1.1 | 1262 | 1256 | 159 | 1722 | 0 | 0.00% | 0 | 43 | 3 / 29 / 86 / 261 |
 
 ### 2026_v1.1 token-length distribution
 
@@ -524,3 +524,282 @@ IDs are whitespace-normalized (for example A 1.1.1 becomes A1.1.1). Parse failur
 
 - Present only in 2026_v1.0: 1; examples: T3.17.8
 - Present only in 2026_v1.1: 5; examples: EV5.5.20, EV5.8.13, EV5.8.14, EV5.8.15, IN12.1.11
+
+## Ingest validation (generated)
+
+A parse failure is a malformed rule-shaped start line among candidate lines whose identifier is followed by whitespace or end-of-line.
+
+Unmatched ID-like line detection uses `^[A-Z]{1,3}\s*\d+(?:\.\d+)*` on every PDF page; continuity gaps are potential missing final-segment numbers within a parent ID group, not proof of an omitted rule.
+
+No real parser misses were identified in the unmatched-line samples: the candidates were references, standards, or unit-like strings. No rule-boundary/parser extraction change was needed. The parser output before/after comparison follows; the chunks now carry `is_heading_like` metadata.
+
+| Corpus version | Chunk count before → after | Parse failures before → after |
+|---|---:|---:|
+| 2024_v1.1 | 1284 → 1284 | 0 → 0 |
+| 2025_v1.1 | 1251 → 1251 | 0 → 0 |
+| 2026_v1.0 | 1257 → 1257 | 0 → 0 |
+| 2026_v1.1 | 1262 → 1262 | 0 → 0 |
+
+### 2024_v1.1
+
+- ID-like source lines not captured as a rule ID: **29**; the first 20 follow.
+
+| PDF page | Source line |
+|---:|---|
+| 5 | `EV4.4.1)` |
+| 22 | `EV8.1, for charging.` |
+| 25 | `UL94V-0 for the minimum used material thickness` |
+| 25 | `FAR 25.853(a)(1)(i)` |
+| 28 | `T3.2.8.` |
+| 37 | `T3.11.4).` |
+| 45 | `T1.2.1, which must be rigidly mounted to the vehicle’s structure.` |
+| 58 | `CV4.1, when hard braking occurs, whilst` |
+| 60 | `T11.8.9.` |
+| 64 | `FIA 8860-2010 , FIA 8860-2018, FIA 8859-2015 or newer` |
+| 64 | `FIA 8858-2010` |
+| 64 | `FIA 8860-2004` |
+| 64 | `SFI 38.1` |
+| 64 | `SFI 3.2A/5 (or higher)` |
+| 64 | `SFI 3.4/5 (or higher)` |
+| 66 | `T14.4.` |
+| 67 | `R2D is entered (Figure 17).` |
+| 69 | `T14.9) correlating to illumination as shown:` |
+| 74 | `E 85 fueled vehicles - 19mm` |
+| 80 | `T11.6, three shutdown buttons, see T11.4, the BOTS, see T6.2 and the inertia switch, see` |
+
+- Potential ID continuity gaps (last numeric segment within each parent rule section): **0 sections**; examples below.
+
+_None found._
+
+- Random chunk sample (seeded for reproducibility; source page included):
+
+| Chunk ID | Rule ID | PDF page | Text sample |
+|---|---|---:|---|
+| `2024_v1.1:D9.1.13` | `D9.1.13` | 135 | Reckless or aggressive driving or “Over Driving”: black flag (see D2.1.3) |
+| `2024_v1.1:CV5.1.5` | `CV5.1.5` | 80 | A firewall, see T4.8, must be present between the HSC and the fuel tank. |
+| `2024_v1.1:A5.7.4` | `A5.7.4` | 17 | If any changes to the original SES become necessary due to the approval process, the updated final SES must be submitted again on the competition website. |
+| `2024_v1.1:S3.4.8` | `S3.4.8` | 116 | [DC ONLY] There will be separate design finals for the DC. |
+| `2024_v1.1:EV4.5.4` | `EV4.5.4` | 86 | TS components and containers must be protected from moisture in the form of rain or puddles, see IN9. |
+| `2024_v1.1:T5.4.5` | `T5.4.5` | 48 | With a “reclined driving position”, in side view the lap belt must be between an angle of 60◦ and 80◦ to the horizontal. |
+| `2024_v1.1:T11.8.9` | `T11.8.9` | 60 | Implausibility is defined as a deviation of more than ten percentage points pedal travel between any of the used APPSs or any failure according to T11.9. |
+| `2024_v1.1:A6.11.1` | `A6.11.1` | 21 | Activities on the TS, except for the accumulator, see A6.12, must take place in the pit. |
+| `2024_v1.1:T2.3.4` | `T2.3.4` | 27 | The bodywork in front of the front wheels with the tangent of surface above 45◦ relative to the forward direction must have a radius of at least 38mm along the top, sides and… |
+| `2024_v1.1:IN1.2.4` | `IN1.2.4` | 100 | The technical inspection sheet includes several inspection points and will be provided on the competition website prior to the competition. It must always stay with the push bar. |
+| `2024_v1.1:A4.3.2` | `A4.3.2` | 14 | The ESOs are responsible for all electrical work carried out on the vehicle during the competition. |
+| `2024_v1.1:A5.3.1` | `A5.3.1` | 15 | If the officials request a correction for a document, the corrected version has to be submitted within 168 hours (7 days) following the request. |
+| `2024_v1.1:T4.8.6` | `T4.8.6` | 46 | Multiple panels may be used to form the firewall but must overlap at least 5mm and be sealed at the joints. Any sealing material must not be vital to the structural integrity of… |
+| `2024_v1.1:D5.5.2` | `D5.5.2` | 126 | If a team that finishes at least one DV run without a DNF or DQ, points based on the following formula are given: N +1−R DV_ACCELERATION_SCORE = P all DV,team max N all with P is… |
+| `2024_v1.1:T10.1.5` | `T10.1.5` | 55 | For steering and suspension systems, alternative fasteners are allowed if equivalency to |
+| `2024_v1.1:CV3.1.2` | `CV3.1.2` | 79 | The exhaust outlet(s) must not extend more than 450mm behind the centerline of the rear axle and shall be no more than 600mm above the ground. |
+| `2024_v1.1:D9.2.5` | `D9.2.5` | 135 | Any violation to the procedure of driver change (D7.5.3) will lead to a time penalty of up to 2min. |
+| `2024_v1.1:EV9.1.1` | `EV9.1.1` | 99 | Before the competition, all teams must submit structured documentation of their entire electrical system (including control and TS) called the ESF. |
+| `2024_v1.1:EV5.1.1` | `EV5.1.1` | 90 | Cell – a battery cell or super-capacitor. |
+| `2024_v1.1:T15.4.2` | `T15.4.2` | 71 | The average deceleration must be greater than 10m/ s2 under dry track conditions. |
+| `2024_v1.1:S1.1.2` | `S1.1.2` | 109 | The judges should be treated as if they were potential investors or partners for the presented business model. |
+| `2024_v1.1:T14.8.2` | `T14.8.2` | 68 | The actuators may be disconnected for manual driving if: no parts including bolts, clips, etc. are removed for disconnection i.e. they must never loose the physical contact to the… |
+| `2024_v1.1:T15.1.2` | `T15.1.2` | 70 | All parts of the ASB must be located within the rollover protection envelope, see T1.1.16. |
+| `2024_v1.1:A4.2.6` | `A4.2.6` | 14 | Team members must be enrolled as degree seeking undergraduate or graduate students in any university. Team members who have graduated within the seven month period prior to the… |
+| `2024_v1.1:T15.4.4` | `T15.4.4` | 71 | Whilst decelerating, the vehicle must remain in a stable driving condition. |
+| `2024_v1.1:T3.7.4` | `T3.7.4` | 33 | Roll hoops attached to a composite primary structure must be mechanically attached at the top and bottom of both sides of that structure and at intermediate locations if needed to… |
+| `2024_v1.1:D4.1.5` | `D4.1.5` | 122 | The driving path is the 3m wide path between the inner and outer circles. The vehicles enter and exit through gates on a 3m wide path that is tangent to the circles where they… |
+| `2024_v1.1:A6.13.5` | `A6.13.5` | 22 | At least one team member who has knowledge of the charging process must stay with the accumulator(s) during charging. |
+| `2024_v1.1:T3.5.11` | `T3.5.11` | 32 | The test fixture must support the entire sample, except for a 32mm hole aligned co-axially with the punch. The sample must not be clamped to the fixture. |
+| `2024_v1.1:T3.2.8` | `T3.2.8` | 30 | Where bonded joints are applicable and governed by the rules, a 50% reduction shall be applied to all nominal and tested adhesive values. Bonded joints in the primary structure… |
+
+### 2025_v1.1
+
+- ID-like source lines not captured as a rule ID: **33**; the first 20 follow.
+
+| PDF page | Source line |
+|---:|---|
+| 7 | `R2D Ready-to-drive` |
+| 8 | `SE3D Structural Equivalency 3D Model TSAL Tractive System Active Light` |
+| 21 | `EV8.1, for charging.` |
+| 24 | `UL94V-0 for the minimum used material thickness` |
+| 24 | `FAR 25.853(a)(1)(i)` |
+| 27 | `T3.2.8.` |
+| 35 | `T3.11.4.` |
+| 44 | `T1.2.1, which must be rigidly mounted to the vehicle’s structure.` |
+| 53 | `T9.1.3.` |
+| 57 | `CV4.1, when hard braking occurs, whilst` |
+| 58 | `T11.8.9.` |
+| 63 | `SFI 31.1/2015, 31.1/2020 or newer` |
+| 63 | `FIA 8860-2010, FIA 8860-2018, FIA 8859-2015, 8859-2024 or newer` |
+| 63 | `FIA 8858-2010` |
+| 63 | `FIA 8860-2004` |
+| 63 | `SFI 38.1` |
+| 63 | `SFI 3.2A/5 (or higher)` |
+| 63 | `SFI 3.4/5 (or higher)` |
+| 65 | `T14.4.` |
+| 66 | `R2D mode is entered, see Figure 15.` |
+
+- Potential ID continuity gaps (last numeric segment within each parent rule section): **0 sections**; examples below.
+
+_None found._
+
+- Random chunk sample (seeded for reproducibility; source page included):
+
+| Chunk ID | Rule ID | PDF page | Text sample |
+|---|---|---:|---|
+| `2025_v1.1:T3.11.4` | `T3.11.4` | 34 | Composite front hoop bracing structures and their attachments cannot be counted towards the front bulkhead support structures and vice-versa for the structural equivalency… |
+| `2025_v1.1:T15.1.3` | `T15.1.3` | 69 | The TS is not considered to be a brake system. |
+| `2025_v1.1:CV3.2.1` | `CV3.2.1` | 78 | The maximum sound level test speed for a given engine will be the engine speed that corresponds to an average piston speed of 15.25m/ s. The calculated speed will be rounded to… |
+| `2025_v1.1:T2.7.3` | `T2.7.3` | 27 | Tire warmers are not allowed. |
+| `2025_v1.1:CV3.1.2` | `CV3.1.2` | 78 | The exhaust outlet(s) must not extend more than 450mm behind the centerline of the rear axle and must be no more than 600mm above the ground. |
+| `2025_v1.1:D9.1.3` | `D9.1.3` | 132 | Cones that are DOO are not replaced/reset during autonomous running. There will be no re-run due to cones in the driving path or disorientation due to missing cones. |
+| `2025_v1.1:IN12.1.3` | `IN12.1.3` | 107 | During and after any dynamic event, the vehicle must be in compliance with the rules. |
+| `2025_v1.1:A6.6.2` | `A6.6.2` | 18 | [EV ONLY] The detachable handle or key of the Tractive System Master Switch (TSMS) must be completely removed and kept by an ESO. The lockout/tagout function of the TSMS, see… |
+| `2025_v1.1:S3.7.2` | `S3.7.2` | 113 | The cost model used must be pointed out, especially which specific costs are included, e.g. machine operation costs. |
+| `2025_v1.1:D3.2.2` | `D3.2.2` | 121 | When the operating condition is damp, teams may change between dry tires and wet tires: Any time during the acceleration, skidpad, and autocross events. Any time before taking the… |
+| `2025_v1.1:T14.5.7` | `T14.5.7` | 66 | After switching the ASMS to the “On” position, the vehicle must not start moving, until R2D mode is entered, see Figure 15. |
+| `2025_v1.1:T13.3.11` | `T13.3.11` | 64 | Arm restraints are required and must be worn such that the driver can release them and exit the vehicle unassisted regardless of the vehicle’s position. Arm restraints must be… |
+| `2025_v1.1:EV4.9.3` | `EV4.9.3` | 87 | Fusing of the discharge main current path is prohibited. |
+| `2025_v1.1:T6.1.1` | `T6.1.1` | 48 | The vehicle must be equipped with a hydraulic brake system that acts on all four wheels and is operated by a single control. |
+| `2025_v1.1:T11.3.1` | `T11.3.1` | 56 | An LVMS according to T11.2 must completely disable [EV ONLY] power to the LVS [CV ONLY] power from the Low Voltage (LV) battery and the alternator to the LVS |
+| `2025_v1.1:T13.3.10` | `T13.3.10` | 64 | Fire resistant clothing must not be older than 10years, recognizable since no FIA hologram label present. |
+| `2025_v1.1:S2.2.4` | `S2.2.4` | 109 | All team members involved in the BPP must be in the podium area and must be introduced to the judges at the beginning of the presentation. The team members who have been… |
+| `2025_v1.1:T9.3.1` | `T9.3.1` | 53 | Components, see T9.1.8, CV5.2.1 and EV5.5.8, themselves and their mountings must be able to withstand the following accelerations: 40g in the longitudinal direction (forward/aft)… |
+| `2025_v1.1:T1.1.7` | `T1.1.7` | 22 | Front hoop – a roll bar located above the driver’s legs, in proximity to the steering wheel. |
+| `2025_v1.1:T3.16.5` | `T3.16.5` | 38 | The IA may be attached to the AIP by a minimum of four 8mm metric grade 8.8 bolts that are considered critical fasteners and must comply with T10. Attachment(s) using adhesive… |
+| `2025_v1.1:T4.8.1` | `T4.8.1` | 44 | A firewall must separate the cockpit from all components of the fuel supply system, hydraulic fluid (except brake system and dampers), flammable liquids, the LV battery and any TS… |
+| `2025_v1.1:A6.9.3` | `A6.9.3` | 19 | All activities on the vehicle, except when working on an active TS, require the High Voltage Disconnect (HVD) to be removed. |
+| `2025_v1.1:T14.1.2` | `T14.1.2` | 64 | [CV ONLY] The following definitions apply to maintain the same wording as for EVs: Ready-to-drive (R2D) – engine is running and a gear is engaged. TS active – engine is running… |
+| `2025_v1.1:T14.3.5` | `T14.3.5` | 65 | The RES relay, which is integrated into the SDC, must be bypassed by a normally closed relay, when driving manually. The relay must: Be directly supplied, see T1.3.1, by the ASMS,… |
+| `2025_v1.1:D7.5.3` | `D7.5.3` | 127 | During the driver change, the team may: perform changes to accommodate the second driver |
+| `2025_v1.1:D4.1.3` | `D4.1.3` | 122 | 17 cones are placed around the inside of each inner circle. 13 cones are positioned around the outside of each outer circle, in the pattern shown in the skidpad layout diagram. |
+| `2025_v1.1:T5.7.3` | `T5.7.3` | 48 | The head restraint and its mounting must withstand a force of 890N applied in the rearward direction at any point on its surface. |
+| `2025_v1.1:T2.9.3` | `T2.9.3` | 28 | The track and center of gravity of the vehicle must combine to provide adequate rollover stability. This is tested by the tilt test IN7. |
+| `2025_v1.1:T5.5.4` | `T5.5.4` | 47 | The shoulder harness mounting points must be between 180mm and 230mm apart, measured center to center. |
+| `2025_v1.1:EV5.2.1` | `EV5.2.1` | 89 | Molten salt and thermal batteries are prohibited. |
+
+### 2026_v1.0
+
+- ID-like source lines not captured as a rule ID: **32**; the first 20 follow.
+
+| PDF page | Source line |
+|---:|---|
+| 7 | `R2D Ready-to-drive` |
+| 8 | `SE3D Structural Equivalency 3D Model TSMP Tractive System Measuring Point` |
+| 21 | `EV8.1, for charging.` |
+| 24 | `UL94V-0 for the minimum used material thickness` |
+| 24 | `FAR 25.853(a)(1)(i)` |
+| 36 | `T3.12.4.` |
+| 45 | `T1.2.1, which must be rigidly mounted to the vehicle’s structure.` |
+| 58 | `CV4.1, when hard braking occurs, whilst` |
+| 59 | `T11.8.9.` |
+| 64 | `SFI 31.1/2015, 31.1/2020 or newer` |
+| 64 | `FIA 8860-2010, FIA 8860-2018, FIA 8859-2015, 8859-2024 or newer` |
+| 64 | `FIA 8858-2010` |
+| 64 | `FIA 8860-2004` |
+| 64 | `SFI 38.1` |
+| 64 | `SFI 3.2A/5 (or higher)` |
+| 64 | `SFI 3.4/5 (or higher)` |
+| 65 | `R2D – engine is running and a gear is engaged.` |
+| 66 | `T14.4.` |
+| 67 | `T14.7.2, must ensure that` |
+| 68 | `T14.8, correlating to illumination as shown:` |
+
+- Potential ID continuity gaps (last numeric segment within each parent rule section): **0 sections**; examples below.
+
+_None found._
+
+- Random chunk sample (seeded for reproducibility; source page included):
+
+| Chunk ID | Rule ID | PDF page | Text sample |
+|---|---|---:|---|
+| `2026_v1.0:T3.11.4` | `T3.11.4` | 34 | The main hoop braces must be straight. |
+| `2026_v1.0:T14.8.5` | `T14.8.5` | 68 | In autonomous mode, the vehicle must not start moving, until the system has remained in “AS Driving” for at least 3s. |
+| `2026_v1.0:CV2.6.1` | `CV2.6.1` | 78 | The fuel tank must have a filler neck which: has at least an inner diameter of 35mm at any point between the fuel tank and the top of the fuel filler cap. is accompanied by a… |
+| `2026_v1.0:T2.7.1` | `T2.7.1` | 27 | Vehicles must have two types of tires as follows: Dry tires - The tires on the vehicle when it is presented for Technical Inspection are defined as its “dry tires”. Wet tires -… |
+| `2026_v1.0:CV2.4.6` | `CV2.4.6` | 77 | All fuel lines must be fitted in such a way that any leakage cannot result in the accumulation of fuel in the cockpit. |
+| `2026_v1.0:D9.3.3` | `D9.3.3` | 133 | Points for Trackdrive are given based on the following formula: (cid:18) (cid:19) T TRACKDRIVE_SCORE = 0.75 P max −1 max T team P is the maximum points for the discipline… |
+| `2026_v1.0:IN10.1.7` | `IN10.1.7` | 107 | The test will be run with the gearbox in neutral. During this test the vehicle must be jacked up using the jacks, see T13.2. |
+| `2026_v1.0:A6.5.3` | `A6.5.3` | 18 | Prescription medications and over-the-counter drugs used as directed for medical purposes are exempt from A6.5.1. However, team members must not be impaired in a manner that could… |
+| `2026_v1.0:S3.5.3` | `S3.5.3` | 115 | Additional to the BOM, the CCBOM must: Include the actual associated manufacturing processes for each part as used for the prototype vehicle. Include tooling (e.g. welding jigs,… |
+| `2026_v1.0:D2.6.2` | `D2.6.2` | 123 | If the average speed of the first three laps in Trackdrive (after completing the third lap) is below 2.5m/ s or the average speed of any of the following laps is below 3.5m/ s,… |
+| `2026_v1.0:T14.2.2` | `T14.2.2` | 66 | The team needs to provide two sets of signals to the data logger: Basic set of signals as defined in the Competition Handbook Vehicle-individual set of signals that is monitored… |
+| `2026_v1.0:T13.2.2` | `T13.2.2` | 63 | Lifting the vehicle and positioning of the device(s) must be done by the team in a safe way. |
+| `2026_v1.0:EV4.7.1` | `EV4.7.1` | 87 | Two TSMPs must be installed directly next to the master switches, see T11.2. |
+| `2026_v1.0:T5.5.4` | `T5.5.4` | 48 | The shoulder harness mounting points must be between 180mm and 230mm apart, measured center to center. |
+| `2026_v1.0:T10.2.7` | `T10.2.7` | 56 | Other positive locking mechanisms than specified can only be accepted for brake disc floaters, given they are unmodified OEM applications and installed according to the… |
+| `2026_v1.0:T13.2.1` | `T13.2.1` | 63 | Each team must have one or two removable devices (jacks) that hold the vehicle, so that all driven wheels are at least 100mm off the ground. |
+| `2026_v1.0:IN12.1.4` | `IN12.1.4` | 108 | For each violation of the rules, the team receives a separate penalty as follows: Group A: Violation of the rules without advantage for the team Group B: Violation of the rules… |
+| `2026_v1.0:T9.1.1` | `T9.1.1` | 53 | Compressed Gas System (CGS) – any system that uses a compressed gas as an actuating medium, except for gas springs. |
+| `2026_v1.0:T1.1.5` | `T1.1.5` | 22 | Front bulkhead – a planar structure that defines the forward plane of the chassis and provides protection for the driver’s feet (in front view, together with the AIP, covers the… |
+| `2026_v1.0:T3.16.4` | `T3.16.4` | 37 | For the attachment of front hoop bracing, main hoop bracing and main hoop bracing support to the primary structure the use of one 10mm metric grade 8.8 bolt is sufficient, if the… |
+| `2026_v1.0:T4.5.3` | `T4.5.3` | 43 | It must be proven that the attachments for shoulder and lap belts can support a load of 13kN and the attachment points of the anti-submarine belts can support a load of 6.5kN. |
+| `2026_v1.0:A6.9.1` | `A6.9.1` | 19 | All activities require the TSAL to be green. |
+| `2026_v1.0:T13.3.5` | `T13.3.5` | 64 | A fire resistant one piece suit, made from a minimum of two layers that covers the body from the neck down to the ankles and the wrists. The suit must be certified to one of the… |
+| `2026_v1.0:T13.3.13` | `T13.3.13` | 65 | Driver communication equipment connected to the vehicle must automatically disconnect during driver egress. The connector must be placed behind the drivers shoulder and the cable… |
+| `2026_v1.0:D7.4.5` | `D7.4.5` | 128 | The passing rules do not apply to vehicles that are stopped on track or vehicles that have spun out and are not moving. When passing a stationary vehicle, it is critical to slow… |
+| `2026_v1.0:D2.8.1` | `D2.8.1` | 123 | A re-run may be granted in following cases: |
+| `2026_v1.0:T5.5.1` | `T5.5.1` | 47 | The shoulder harness must be mounted behind the driver to a structure that meets the requirements of the primary structure. However, it cannot be mounted to the main hoop bracing… |
+| `2026_v1.0:T2.9.1` | `T2.9.1` | 28 | The vehicle must have a wheelbase of at least 1525mm. |
+| `2026_v1.0:T5.4.2` | `T5.4.2` | 47 | The lap belts must come through the seat at the bottom of the sides of the seat to maximize the wrap of the pelvic surface and continue in a straight line to the anchorage point. |
+| `2026_v1.0:EV4.11.3` | `EV4.11.3` | 90 | The ASR must be able to activate the TS from outside the vehicle with an external TS activation button in proximity to the TSMS if and only if the ASMS is in “On” position. |
+
+### 2026_v1.1
+
+- ID-like source lines not captured as a rule ID: **32**; the first 20 follow.
+
+| PDF page | Source line |
+|---:|---|
+| 7 | `R2D Ready-to-drive` |
+| 8 | `SE3D Structural Equivalency 3D Model` |
+| 21 | `EV8.1, for charging.` |
+| 24 | `UL94V-0 for the minimum used material thickness` |
+| 24 | `FAR 25.853(a)(1)(i)` |
+| 36 | `T3.12.4.` |
+| 39 | `A 1.5mm solid steel AIP is used, that is welded along its full perimeter to a steel` |
+| 45 | `T1.2.1, which must be rigidly mounted to the vehicle’s structure.` |
+| 58 | `CV4.1, when hard braking occurs, whilst` |
+| 59 | `T11.8.9.` |
+| 64 | `SFI 31.1/2015, 31.1/2020 or newer` |
+| 64 | `FIA 8860-2010, FIA 8860-2018, FIA 8859-2015, 8859-2024 or newer` |
+| 64 | `FIA 8858-2010` |
+| 64 | `FIA 8860-2004` |
+| 64 | `SFI 38.1` |
+| 64 | `SFI 3.2A/5 (or higher)` |
+| 64 | `SFI 3.4/5 (or higher)` |
+| 65 | `R2D – engine is running and a gear is engaged.` |
+| 66 | `T14.4.` |
+| 67 | `T14.7.2, must ensure that` |
+
+- Potential ID continuity gaps (last numeric segment within each parent rule section): **0 sections**; examples below.
+
+_None found._
+
+- Random chunk sample (seeded for reproducibility; source page included):
+
+| Chunk ID | Rule ID | PDF page | Text sample |
+|---|---|---:|---|
+| `2026_v1.1:D8.3.2` | `D8.3.2` | 131 | The vehicle is staged such that the front wheels are 6m in front of the starting line on the track. |
+| `2026_v1.1:A2.2.1` | `A2.2.1` | 10 | A vehicle may only be used for one year, counting from the first day onsite of its first event. |
+| `2026_v1.1:EV5.5.7` | `EV5.5.7` | 92 | If any structural part of the TSAC is manufactured using additive processes, physical testing must verify compliance with EV5.5.9. Test samples must be produced on the same machine |
+| `2026_v1.1:T2.6.3` | `T2.6.3` | 26 | Aluminium wheel nuts may be used, but they must be hard anodized and in pristine condition. |
+| `2026_v1.1:T11.7.3` | `T11.7.3` | 58 | Any wet-cell battery located in the cockpit must be enclosed in a non-conductive, water proof (according to IPX7 or higher, IEC 60529) and acid resistant container. |
+| `2026_v1.1:S3.8.2` | `S3.8.2` | 116 | Cost and Manufacturing will be evaluated on the categories specified in the following table: Category Points Part 1 “BOM Discussion” 50 Part 2 “Cost Understanding” 25 Part 3 “Real… |
+| `2026_v1.1:T8.2.3` | `T8.2.3` | 52 | Length restrictions: |
+| `2026_v1.1:EV5.5.16` | `EV5.5.16` | 93 | Holes, both internal and external, in the TSAC, are only allowed for the wiring harness, ventilation, cooling, or fasteners. Holes can extend to the edge of a wall. The TSAC must… |
+| `2026_v1.1:T3.9.2` | `T3.9.2` | 33 | In side view the portion of the main hoop which is above its upper attachment point to the side impact structure must be inclined less than 10◦ from vertical. |
+| `2026_v1.1:T8.2.1` | `T8.2.1` | 52 | Height restrictions: All aerodynamic devices forward of a vertical plane through the rearmost portion of the front face of the driver head restraint support, excluding any… |
+| `2026_v1.1:D9.3.3` | `D9.3.3` | 133 | Points for Trackdrive are given based on the following formula: (cid:18) (cid:19) T TRACKDRIVE_SCORE = 0.75 P max −1 max T team P is the maximum points for the discipline… |
+| `2026_v1.1:EV5.5.13` | `EV5.5.13` | 93 | All fasteners used within or to mount the TSAC must comply with T10. Fasteners within the TSAC used for non-structural parts, e.g. PCBs, do not have to follow T10.1.2. Fasteners… |
+| `2026_v1.1:T11.12.3` | `T11.12.3` | 61 | All sensors, cameras and components (including housing, mounting and covers) must be positioned within the surface envelope, see T1.1.18, or within the box defined in T8.2. |
+| `2026_v1.1:D1.4.5` | `D1.4.5` | 121 | The number of tools that may be used in this area is restricted to those which can be safely carried by the four team members in one trip. |
+| `2026_v1.1:T15.4.3` | `T15.4.3` | 71 | In case of a single failure the ASB should be designed to achieve at least half of the performance specified in T15.4.2. |
+| `2026_v1.1:T13.2.3` | `T13.2.3` | 63 | In lifted position: The vehicle must be adequately supported and stable. It must be safe for a driver to enter and exit the vehicle, without additional devices. The device(s) must… |
+| `2026_v1.1:S1.1.2` | `S1.1.2` | 110 | The judges will not evaluate any vehicle that is presented in what they consider to be an unfinished state. |
+| `2026_v1.1:A6.7.2` | `A6.7.2` | 19 | Engine running and hybrid system activation is allowed in the Engine Test Area and in the dynamic area, when the following conditions are met: The vehicle must have passed… |
+| `2026_v1.1:T3.2.3` | `T3.2.3` | 28 | Except for inspection holes, any holes drilled in any part which is a member of the primary structure must be considered in the SES. |
+| `2026_v1.1:T14.1.2` | `T14.1.2` | 65 | [CV ONLY] The following definitions apply to maintain the same wording as for EVs: R2D – engine is running and a gear is engaged. TS active – engine is running but gearbox is in… |
+| `2026_v1.1:D6.1.1` | `D6.1.1` | 126 | The Autocross track layout is a handling track built to the following guidelines: Straights: No longer than 80m Slaloms: Cones in a straight line with 7.5m to 12m spacing… |
+| `2026_v1.1:D8.2.1` | `D8.2.1` | 131 | The running order will be defined by the officials, based on previous dynamic discipline results. |
+| `2026_v1.1:T6.1.4` | `T6.1.4` | 49 | While parts of the brake system are disconnected, e.g. by a quick-release decoupling [EV ONLY] the vehicle must not be able to enter R2D mode, see EV4.11.7. the ASB must not pass… |
+| `2026_v1.1:A1.2.8` | `A1.2.8` | 9 | The team with the most overall points will win the competition for its class or the DC, respectively. |
+| `2026_v1.1:S3.4.3` | `S3.4.3` | 114 | The BOM must list all parts fitted to the prototype vehicle at any time during the event. |
+| `2026_v1.1:S3.2.6` | `S3.2.6` | 113 | Teams are allowed to bring electronic, handwritten or printed handouts, flip charts or similar, but the space available may be limited. |
+| `2026_v1.1:EV4.11.7` | `EV4.11.7` | 90 | After the TS has been activated, additional actions must be required by the driver to set the vehicle to R2D mode, e.g. pressing a dedicated start button. The transition to R2D… |
+| `2026_v1.1:S2.3.2` | `S2.3.2` | 111 | Further requirements regarding the BPEFS will be published on the competition website on the date specified in the Event Handbook. |
+| `2026_v1.1:T3.12.1` | `T3.12.1` | 34 | The front hoop bracing attaches on each side of the front hoop as well as the structure forward of the driver’s feet. A minimum of two tubes without any bends must be straight on… |
+| `2026_v1.1:T11.8.1` | `T11.8.1` | 59 | T11.8 only applies for EVs or CVs using ETC. |

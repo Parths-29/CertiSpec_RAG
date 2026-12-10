@@ -21,8 +21,7 @@ RULE_ID_PATTERN = rf"{PREFIX}\s*\d+(?:\.\d+){{0,2}}"
 RULE_START_RE = re.compile(rf"^\s*(?P<rule_id>{RULE_ID_PATTERN})(?=\s|$)\s*(?P<body>.*)$")
 RULE_CANDIDATE_RE = re.compile(rf"^\s*{PREFIX}\s*\d+(?:\.\d+)*(?=\s|$)")
 CHANGELOG_ROW_RE = re.compile(
-    rf"^\s*(?P<rule>{RULE_ID_PATTERN}|{PREFIX})\s+"
-    r"(?P<version>\d+\.\d+)\s+(?P<change>.*)$"
+    rf"^\s*(?P<rule>{RULE_ID_PATTERN}|{PREFIX})\s+" r"(?P<version>\d+\.\d+)\s+(?P<change>.*)$"
 )
 CHAPTER_RE = re.compile(r"^\s*(?P<code>DC|CV|EV|IN|A|T|S|D)\s+(?P<title>[A-Za-z].*)$")
 TOKEN_RE = re.compile(r"\w+|[^\w\s]", re.UNICODE)
@@ -103,6 +102,7 @@ def _make_chunks(
                 "page": rule["page"],
                 "text": segment,
                 "token_count": token_count(segment),
+                "is_heading_like": token_count(segment) < 10,
             }
         )
     return chunks
@@ -292,8 +292,8 @@ def generate_report(results: Sequence[dict[str, object]], path: Path = REPORT_PA
         "",
         "## Per-version summary",
         "",
-        "| Corpus version | Chunks | Unique rule IDs | Changelog rows | Candidate IDs | Parse failures | Parse failure rate | Missing-ID chunks | Tokens min / median / p95 / max |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---|",
+        "| Corpus version | Chunks | Unique rule IDs | Changelog rows | Candidate IDs | Parse failures | Parse failure rate | Missing-ID chunks | Heading-like (<10 tokens) | Tokens min / median / p95 / max |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for version in sorted(by_version):
         result = by_version[version]
@@ -303,10 +303,12 @@ def generate_report(results: Sequence[dict[str, object]], path: Path = REPORT_PA
         failure_count = int(stats["parse_failures"])
         rate = failure_count / candidate_count if candidate_count else 0.0
         missing_id_chunks = sum(not chunk.get("rule_id") for chunk in result["chunks"])
+        heading_like_chunks = sum(bool(chunk.get("is_heading_like")) for chunk in result["chunks"])
         output.append(
             f"| {version} | {len(result['chunks'])} | {len(result['rule_ids'])} | "
             f"{len(result['changelog'])} | {candidate_count} | {failure_count} | "
-            f"{rate:.2%} | {missing_id_chunks} | {min(counts, default=0)} / {int(median(counts)) if counts else 0} / "
+            f"{rate:.2%} | {missing_id_chunks} | {heading_like_chunks} | "
+            f"{min(counts, default=0)} / {int(median(counts)) if counts else 0} / "
             f"{_percentile(counts, 0.95)} / {max(counts, default=0)} |"
         )
         bins = Counter(
