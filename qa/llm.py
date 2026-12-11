@@ -338,10 +338,15 @@ class CachedLLM:
         self.provider = provider or selected_provider()
         self.model = model or selected_model(self.provider)
         self.max_calls = max_calls
+        default_daily_state = (
+            CACHE_DIR.parent / "daily_budget.json"
+            if Path(cache_dir) == CACHE_DIR
+            else Path(cache_dir).parent / "daily_budget.json"
+        )
         self.budget = budget or CallBudget(
             max_calls,
             daily_cap,
-            daily_state_path or CACHE_DIR.parent / "daily_budget.json",
+            daily_state_path or default_daily_state,
         )
         self.adapter = adapter
         self.cache_dir = cache_dir

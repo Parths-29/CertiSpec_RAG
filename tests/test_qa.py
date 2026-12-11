@@ -76,6 +76,7 @@ def test_llm_cache_and_budget_are_offline_and_never_store_key(tmp_path) -> None:
         usage_log=tmp_path / "usage.jsonl",
         interval_seconds=0,
     )
+    assert (tmp_path / "daily_budget.json").exists() is False
 
     first = client.complete("fixture prompt")
     second = client.complete("fixture prompt")
@@ -83,6 +84,7 @@ def test_llm_cache_and_budget_are_offline_and_never_store_key(tmp_path) -> None:
     assert first.text == second.text == "{}"
     assert second.cache_hit
     assert adapter.calls == 1
+    assert (tmp_path / "daily_budget.json").read_text(encoding="utf-8")
     with pytest.raises(CallBudgetExceeded):
         client.complete("different uncached prompt")
     usage = [json.loads(line) for line in (tmp_path / "usage.jsonl").read_text().splitlines()]
