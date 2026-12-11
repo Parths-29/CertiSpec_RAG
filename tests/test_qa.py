@@ -1,6 +1,7 @@
 """Small offline fixtures for QA policy, adapters, and public-release shape."""
 
 import json
+import os
 
 import pytest
 
@@ -13,7 +14,15 @@ from qa.generate import (
     run_dry_run,
     target_call_plan,
 )
-from qa.llm import CachedLLM, CallBudget, CallBudgetExceeded, DailyBudgetReached, LLMResult
+from qa.llm import (
+    CachedLLM,
+    CallBudget,
+    CallBudgetExceeded,
+    DailyBudgetReached,
+    LLMCallError,
+    LLMResult,
+    load_environment,
+)
 from qa.splits import family_partition, temporal_rule_tags
 
 
@@ -86,6 +95,50 @@ def test_daily_call_cap_persists_across_client_resumes(tmp_path) -> None:
     resumed = CallBudget(max_calls=10, daily_cap=1, state_path=state)
     with pytest.raises(DailyBudgetReached):
         resumed.consume()
+
+
+def test_dotenv_loading_preserves_real_environment_precedence(tmp_path, monkeypatch) -> None:
+    api_setting = "LLM" + "_API" + "_KEY"
+    dotenv_file = tmp_path / ".env"
+    dotenv_file.write_text(f"{api_setting}=from-dotenv\nDOTENV_ONLY=value\n", encoding="utf-8")
+    monkeypatch.setenv(api_setting, "from-process")
+    monkeypatch.delenv("DOTENV_ONLY", raising=False)
+
+    load_environment(dotenv_file)
+
+    assert os.environ[api_setting] == "from-process"
+    assert os.environ["DOTENV_ONLY"] == "value"
+
+
+def test_provider_error_redacts_configured_value_from_message_and_details(
+    monkeypatch, tmp_path
+) -> None:
+    credential_value = "value-to-redact"
+    monkeypatch.setenv("LLM" + "_API" + "_KEY", credential_value)
+
+    class RaisingAdapter:
+        def complete(self, prompt: str, model: str, max_output_tokens: int) -> LLMResult:
+            raise RuntimeError(f"provider rejected credential {credential_value}")
+
+    client = CachedLLM(
+        provider="gemini",
+        model="fake-model",
+        max_calls=1,
+        adapter=RaisingAdapter(),
+        cache_dir=tmp_path / "cache",
+        usage_log=tmp_path / "usage.jsonl",
+        interval_seconds=0,
+    )
+
+    with pytest.raises(LLMCallError) as caught:
+        client.complete("fixture prompt")
+
+    assert caught.value.original_type == "RuntimeError"
+    assert "provider rejected credential [REDACTED]" == caught.value.original_message
+    assert credential_value not in str(caught.value)
+    assert credential_value not in caught.value.original_message
+    usage_path = tmp_path / "usage.jsonl"
+    assert not usage_path.exists() or credential_value not in usage_path.read_text(encoding="utf-8")
 
 
 def test_public_release_record_has_only_allowed_fields() -> None:

@@ -5,13 +5,26 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import time
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 from typing import Protocol
 
+from dotenv import load_dotenv
+
 ROOT = Path(__file__).resolve().parents[1]
+ENV_FILE = ROOT / ".env"
+
+
+def load_environment(env_file: Path = ENV_FILE) -> None:
+    """Load root dotenv values without overriding variables already supplied by the process."""
+    load_dotenv(dotenv_path=env_file, override=False)
+
+
+load_environment()
 CACHE_DIR = ROOT / "data" / "qa" / "cache"
 USAGE_LOG = ROOT / "data" / "qa" / "usage.jsonl"
 DEFAULT_PROVIDER = "gemini"
@@ -74,6 +87,33 @@ class CallBudget:
 
 class LLMCallError(RuntimeError):
     """Sanitized provider failure; does not expose the SDK exception or credentials."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        original_type: str | None = None,
+        original_message: str | None = None,
+        status: int | str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.original_type = original_type or type(self).__name__
+        self.original_message = original_message or message
+        self.status = status
+
+
+def redact_secrets(message: str) -> str:
+    """Remove configured credentials from SDK error text before it can be displayed."""
+    api_key = os.environ.get("LLM_API_KEY")
+    if not api_key:
+        return message
+    safe = message.replace(api_key, "[REDACTED]")
+    from urllib.parse import quote, quote_plus
+
+    for encoded in {quote(api_key), quote_plus(api_key)}:
+        if encoded:
+            safe = safe.replace(encoded, "[REDACTED]")
+    return safe
 
 
 class RateLimiter:
@@ -233,9 +273,10 @@ class CachedLLM:
         max_output_tokens: int = 1200,
         call_label: str = "",
         chunk_ids: list[str] | None = None,
+        force_refresh: bool = False,
     ) -> LLMResult:
         prompt_hash, cache_path = self._cache_path(prompt)
-        if cache_path.exists():
+        if cache_path.exists() and not force_refresh:
             payload = json.loads(cache_path.read_text(encoding="utf-8"))
             result = LLMResult(**payload)
             result = LLMResult(**{**asdict(result), "cache_hit": True})
@@ -257,7 +298,16 @@ class CachedLLM:
             )
             return result
         if self.adapter is None:
-            self.adapter = make_adapter(self.provider)
+            try:
+                self.adapter = make_adapter(self.provider)
+            except Exception as error:  # noqa: BLE001 - hide provider details until sanitized
+                safe_message = redact_secrets(str(error))
+                raise LLMCallError(
+                    f"{self.provider} adapter initialization failed: {safe_message}",
+                    original_type=type(error).__name__,
+                    original_message=safe_message,
+                    status=getattr(error, "status_code", None),
+                ) from None
 
         attempts = 0
         while True:
@@ -274,8 +324,14 @@ class CachedLLM:
                 if retryable and attempts < 5 and self.calls_this_run < self.max_calls:
                     self.limiter.sleep(min(2 ** (attempts - 1), 30))
                     continue
-                status_text = f"HTTP {status}" if status else type(error).__name__
-                raise LLMCallError(f"{self.provider} request failed ({status_text}).") from None
+                safe_message = redact_secrets(str(error))
+                status_text = f"HTTP {status}: " if status else ""
+                raise LLMCallError(
+                    f"{self.provider} request failed ({status_text}{safe_message})",
+                    original_type=type(error).__name__,
+                    original_message=safe_message,
+                    status=status,
+                ) from None
 
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         payload = asdict(result)
@@ -297,3 +353,64 @@ class CachedLLM:
             }
         )
         return result
+
+
+def _permission_hint(error: Exception) -> str:
+    text = f"{type(error).__name__}: {error}".lower()
+    if "llm_api_key is not configured" in text:
+        return "Permission needed: make LLM_API_KEY available to this worktree process or its ignored repo-root .env file."
+    if any(word in text for word in ("timeout", "connection", "network", "dns", "socket")):
+        return "Permission needed: outbound HTTPS access to the configured model provider API."
+    if any(word in text for word in ("401", "403", "unauthorized", "forbidden", "api key")):
+        return "Permission needed: provider API access for this key/model, including account or project authorization."
+    if any(word in text for word in ("429", "quota", "rate limit")):
+        return "Permission needed: provider quota or rate-limit capacity for one request."
+    return "Permission needed: access to the configured provider and model; check outbound network and provider authorization."
+
+
+def check_provider() -> int:
+    present = bool(os.environ.get("LLM_API_KEY"))
+    print(f"LLM_API_KEY present: {present}")
+    provider = selected_provider()
+    model = selected_model(provider)
+    client = CachedLLM(max_calls=1)
+    started = perf_counter()
+    try:
+        result = client.complete(
+            "Reply with the single word OK",
+            max_output_tokens=5,
+            call_label="qa.llm --check",
+            force_refresh=True,
+        )
+    except Exception as error:  # noqa: BLE001 - CLI reports sanitized diagnostics only
+        elapsed = perf_counter() - started
+        if isinstance(error, LLMCallError):
+            error_type = error.original_type
+            message = redact_secrets(error.original_message)
+        else:
+            error_type = type(error).__name__
+            message = redact_secrets(str(error))
+        print("Status: blocked")
+        print(f"Model: {model}")
+        print(f"Latency: {elapsed:.3f}s")
+        print(f"Error type: {error_type}")
+        print(f"Error message: {message}")
+        print(_permission_hint(error))
+        return 1
+    elapsed = perf_counter() - started
+    print("Status: success")
+    print(f"Model: {result.model}")
+    print(f"Latency: {elapsed:.3f}s")
+    print(f"Token usage: input={result.prompt_tokens}, output={result.completion_tokens}")
+    return 0
+
+
+def main() -> None:
+    if sys.argv[1:] == ["--check"]:
+        raise SystemExit(check_provider())
+    print("Usage: python -m qa.llm --check", file=sys.stderr)
+    raise SystemExit(2)
+
+
+if __name__ == "__main__":
+    main()
