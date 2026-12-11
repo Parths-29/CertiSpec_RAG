@@ -21,6 +21,7 @@ from qa.llm import (
     DailyBudgetReached,
     LLMCallError,
     LLMResult,
+    _permission_hint,
     load_environment,
 )
 from qa.splits import family_partition, temporal_rule_tags
@@ -139,6 +140,18 @@ def test_provider_error_redacts_configured_value_from_message_and_details(
     assert credential_value not in caught.value.original_message
     usage_path = tmp_path / "usage.jsonl"
     assert not usage_path.exists() or credential_value not in usage_path.read_text(encoding="utf-8")
+
+
+def test_model_unavailable_error_suggests_model_override_not_network_permission() -> None:
+    error = LLMCallError(
+        "gemini request failed (HTTP 404: model no longer available)",
+        original_type="ClientError",
+        original_message="404 model no longer available",
+    )
+
+    assert "set LLM_MODEL" in _permission_hint(error)
+    assert "gemini-3.5-flash-lite" in _permission_hint(error)
+    assert "no network permission issue" in _permission_hint(error)
 
 
 def test_public_release_record_has_only_allowed_fields() -> None:

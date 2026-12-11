@@ -359,6 +359,15 @@ def _permission_hint(error: Exception) -> str:
     text = f"{type(error).__name__}: {error}".lower()
     if "llm_api_key is not configured" in text:
         return "Permission needed: make LLM_API_KEY available to this worktree process or its ignored repo-root .env file."
+    if (
+        "404" in text
+        and "model" in text
+        and any(phrase in text for phrase in ("not found", "no longer available", "unavailable"))
+    ):
+        return (
+            "Action needed: set LLM_MODEL to an available model. Gemini's response recommends "
+            "gemini-3.5-flash-lite; no network permission issue was reported."
+        )
     if any(word in text for word in ("timeout", "connection", "network", "dns", "socket")):
         return "Permission needed: outbound HTTPS access to the configured model provider API."
     if any(word in text for word in ("401", "403", "unauthorized", "forbidden", "api key")):
