@@ -38,6 +38,40 @@ class CallBudgetExceeded(RuntimeError):
     """Raised before an uncached provider request would exceed the run budget."""
 
 
+class DailyBudgetReached(RuntimeError):
+    """Raised when the persistent UTC-day request allowance has been consumed."""
+
+
+class CallBudget:
+    """Shared run-wide and persistent daily request counter for generator and validator."""
+
+    def __init__(self, max_calls: int, daily_cap: int | None, state_path: Path) -> None:
+        if max_calls < 0 or (daily_cap is not None and daily_cap < 0):
+            raise ValueError("call budgets must be non-negative")
+        self.max_calls = max_calls
+        self.daily_cap = daily_cap
+        self.state_path = state_path
+        self.calls_this_run = 0
+        today = datetime.now(UTC).date().isoformat()
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+        self.day = today
+        self.calls_today = int(state.get("calls", 0)) if state.get("date") == today else 0
+
+    def consume(self) -> None:
+        if self.calls_this_run >= self.max_calls:
+            raise CallBudgetExceeded(f"Uncached API call would exceed max-calls={self.max_calls}.")
+        if self.daily_cap is not None and self.calls_today >= self.daily_cap:
+            raise DailyBudgetReached(
+                f"Daily API call cap={self.daily_cap} reached for UTC date {self.day}."
+            )
+        self.calls_this_run += 1
+        self.calls_today += 1
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_path.write_text(
+            json.dumps({"date": self.day, "calls": self.calls_today}) + "\n", encoding="utf-8"
+        )
+
+
 class LLMCallError(RuntimeError):
     """Sanitized provider failure; does not expose the SDK exception or credentials."""
 
@@ -158,6 +192,9 @@ class CachedLLM:
         adapter: Adapter | None = None,
         cache_dir: Path = CACHE_DIR,
         usage_log: Path = USAGE_LOG,
+        budget: CallBudget | None = None,
+        daily_cap: int | None = None,
+        daily_state_path: Path | None = None,
         interval_seconds: float = 1.0,
         sleep=time.sleep,
     ) -> None:
@@ -166,6 +203,11 @@ class CachedLLM:
         self.provider = provider or selected_provider()
         self.model = model or selected_model(self.provider)
         self.max_calls = max_calls
+        self.budget = budget or CallBudget(
+            max_calls,
+            daily_cap,
+            daily_state_path or CACHE_DIR.parent / "daily_budget.json",
+        )
         self.adapter = adapter
         self.cache_dir = cache_dir
         self.usage_log = usage_log
@@ -184,7 +226,14 @@ class CachedLLM:
         with self.usage_log.open("a", encoding="utf-8", newline="\n") as stream:
             stream.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-    def complete(self, prompt: str, *, max_output_tokens: int = 1200) -> LLMResult:
+    def complete(
+        self,
+        prompt: str,
+        *,
+        max_output_tokens: int = 1200,
+        call_label: str = "",
+        chunk_ids: list[str] | None = None,
+    ) -> LLMResult:
         prompt_hash, cache_path = self._cache_path(prompt)
         if cache_path.exists():
             payload = json.loads(cache_path.read_text(encoding="utf-8"))
@@ -197,24 +246,24 @@ class CachedLLM:
                     "model": self.model,
                     "prompt_sha256": prompt_hash,
                     "cache_hit": True,
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0,
+                    "prompt_tokens": result.prompt_tokens,
+                    "completion_tokens": result.completion_tokens,
                     "estimated_cost_usd": 0.0,
+                    "historical_estimated_cost_usd": result.estimated_cost_usd,
                     "api_attempts": 0,
+                    "call_label": call_label,
+                    "chunk_ids": chunk_ids or [],
                 }
             )
             return result
-        if self.calls_this_run >= self.max_calls:
-            raise CallBudgetExceeded(f"Uncached API call would exceed max-calls={self.max_calls}.")
         if self.adapter is None:
             self.adapter = make_adapter(self.provider)
 
         attempts = 0
         while True:
-            if self.calls_this_run >= self.max_calls:
-                raise CallBudgetExceeded(f"max-calls={self.max_calls} exhausted by retries.")
-            self.limiter.wait()
+            self.budget.consume()
             self.calls_this_run += 1
+            self.limiter.wait()
             attempts += 1
             try:
                 result = self.adapter.complete(prompt, self.model, max_output_tokens)
@@ -243,6 +292,8 @@ class CachedLLM:
                 "completion_tokens": result.completion_tokens,
                 "estimated_cost_usd": result.estimated_cost_usd,
                 "api_attempts": attempts,
+                "call_label": call_label,
+                "chunk_ids": chunk_ids or [],
             }
         )
         return result

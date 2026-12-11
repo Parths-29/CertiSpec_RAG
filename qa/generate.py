@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from collections import Counter, defaultdict
@@ -242,6 +243,7 @@ def _qa_record(
     partition: str,
     model: str,
     answer: str | None,
+    temporal_tag: str = "not_temporal",
 ) -> dict[str, Any]:
     record: dict[str, Any] = {
         "question": question.strip(),
@@ -251,6 +253,7 @@ def _qa_record(
         "partition": partition,
         "corpus_version": corpus_version,
         "generator_model": model,
+        "temporal_tag": temporal_tag,
     }
     if answer is not None:
         record["gold_answer"] = answer.strip()
@@ -282,10 +285,22 @@ def _render_gold_chunks(chunks: list[dict[str, Any]]) -> str:
     return json.dumps(compact, ensure_ascii=False, indent=2)
 
 
-def _call(client: Any, prompt: str, label: str, dry_run: bool, max_output_tokens: int) -> str:
+def _call(
+    client: Any,
+    prompt: str,
+    label: str,
+    dry_run: bool,
+    max_output_tokens: int,
+    chunk_ids: list[str] | None = None,
+) -> str:
     if dry_run:
         print(f"\n===== PROMPT: {label} =====\n{prompt}")
-    result = client.complete(prompt, max_output_tokens=max_output_tokens)
+    result = client.complete(
+        prompt,
+        max_output_tokens=max_output_tokens,
+        call_label=label,
+        chunk_ids=chunk_ids,
+    )
     if dry_run:
         print(f"\n===== RESULT: {label} =====\n{result.text}")
     return result.text
@@ -298,21 +313,149 @@ def _validate_answerable(
     chunks: list[dict[str, Any]],
     dry_run: bool,
 ) -> tuple[bool, str]:
+    results = _validate_answerable_batch(
+        client,
+        [
+            {
+                "candidate_id": "candidate-0",
+                "question": question,
+                "short_gold_answer": answer,
+                "chunks": chunks,
+            }
+        ],
+        dry_run,
+    )
+    return results["candidate-0"]
+
+
+def _validate_answerable_batch(
+    client: Any,
+    candidates: list[dict[str, Any]],
+    dry_run: bool,
+) -> dict[str, tuple[bool, str]]:
+    rendered = [
+        {
+            "candidate_id": candidate["candidate_id"],
+            "question": candidate["question"],
+            "proposed_short_gold_answer": candidate["short_gold_answer"],
+            "gold_chunks": [
+                {
+                    "chunk_id": chunk["chunk_id"],
+                    "rule_id": chunk["rule_id"],
+                    "text": chunk["text"],
+                }
+                for chunk in candidate["chunks"]
+            ],
+        }
+        for candidate in candidates
+    ]
+    chunk_ids = sorted(
+        {str(chunk["chunk_id"]) for candidate in candidates for chunk in candidate["chunks"]}
+    )
     prompt = prompt_template(
-        "validate_answerable.md",
-        QUESTION=question,
-        GOLD_ANSWER=answer,
-        GOLD_CHUNKS_JSON=_render_gold_chunks(chunks),
+        "validate_answerable_batch.md",
+        CANDIDATES_JSON=json.dumps(rendered, ensure_ascii=False, indent=2),
     )
     try:
-        result = parse_json(_call(client, prompt, "answerable validation", dry_run, 250))
+        result = parse_json(
+            _call(
+                client,
+                prompt,
+                f"answerable validation batch ({len(candidates)})",
+                dry_run,
+                1200,
+                chunk_ids,
+            )
+        )
     except (json.JSONDecodeError, TypeError):
-        return False, "invalid_validator_json"
-    valid = all(
-        result.get(field) is True
-        for field in ("answerable_from_gold", "answer_faithful", "natural_team_question")
+        return {
+            str(candidate["candidate_id"]): (False, "invalid_validator_json")
+            for candidate in candidates
+        }
+    by_id = {
+        str(item.get("candidate_id", "")): item
+        for item in result.get("validations", [])
+        if isinstance(item, dict)
+    }
+    verdicts = {}
+    for candidate in candidates:
+        candidate_id = str(candidate["candidate_id"])
+        item = by_id.get(candidate_id, {})
+        valid = all(
+            item.get(field) is True
+            for field in ("answerable_from_gold", "answer_faithful", "natural_team_question")
+        )
+        reason = str(item.get("reason", "missing_validator_result"))
+        verdicts[candidate_id] = (valid, reason)
+        if dry_run:
+            print(
+                f"Parsed validation verdict {candidate_id}: {json.dumps(item, ensure_ascii=False)}"
+            )
+    return verdicts
+
+
+def _validate_unanswerable_batch(
+    client: Any,
+    candidates: list[dict[str, Any]],
+    dry_run: bool,
+) -> dict[str, tuple[bool, str]]:
+    rendered = [
+        {
+            "candidate_id": candidate["candidate_id"],
+            "question": candidate["question"],
+            "top_10_retrieved_chunks": [
+                {"chunk_id": chunk["chunk_id"], "rule_id": chunk["rule_id"], "text": chunk["text"]}
+                for chunk in candidate["retrieved_chunks"]
+            ],
+        }
+        for candidate in candidates
+    ]
+    chunk_ids = sorted(
+        {
+            str(chunk["chunk_id"])
+            for candidate in candidates
+            for chunk in candidate["retrieved_chunks"]
+        }
     )
-    return valid, str(result.get("reason", ""))
+    prompt = prompt_template(
+        "validate_unanswerable_batch.md",
+        CANDIDATES_JSON=json.dumps(rendered, ensure_ascii=False, indent=2),
+    )
+    try:
+        result = parse_json(
+            _call(
+                client,
+                prompt,
+                f"unanswerable validation batch ({len(candidates)})",
+                dry_run,
+                1200,
+                chunk_ids,
+            )
+        )
+    except (json.JSONDecodeError, TypeError):
+        return {
+            str(candidate["candidate_id"]): (False, "invalid_validator_json")
+            for candidate in candidates
+        }
+    by_id = {
+        str(item.get("candidate_id", "")): item
+        for item in result.get("validations", [])
+        if isinstance(item, dict)
+    }
+    verdicts = {}
+    for candidate in candidates:
+        candidate_id = str(candidate["candidate_id"])
+        item = by_id.get(candidate_id, {})
+        valid = (
+            item.get("none_of_chunks_answer") is True and item.get("natural_team_question") is True
+        )
+        reason = str(item.get("reason", "missing_validator_result"))
+        verdicts[candidate_id] = (valid, reason)
+        if dry_run:
+            print(
+                f"Parsed validation verdict {candidate_id}: {json.dumps(item, ensure_ascii=False)}"
+            )
+    return verdicts
 
 
 def _record_rejection(
@@ -320,18 +463,35 @@ def _record_rejection(
     partition: str,
     question_type: str,
     reason: str,
+    temporal_tag: str = "not_temporal",
 ) -> None:
     rejections.append(
         {
             "partition": partition,
             "type": question_type,
             "reason": reason,
+            "temporal_tag": temporal_tag,
         }
     )
 
 
-def _run_cost_usd(client: Any) -> float | None:
-    billed_rows = [row for row in client.usage if not row["cache_hit"]]
+def _combined_usage(*clients: Any) -> list[dict[str, Any]]:
+    rows = []
+    seen = set()
+    for client in clients:
+        if client is None:
+            continue
+        for row in client.usage:
+            marker = (row.get("prompt_sha256"), row.get("timestamp"), row.get("cache_hit"))
+            if marker not in seen:
+                rows.append(row)
+                seen.add(marker)
+    return rows
+
+
+def _run_cost_usd(client: Any, validator_client: Any | None = None) -> float | None:
+    usage = _combined_usage(client, validator_client)
+    billed_rows = [row for row in usage if not row["cache_hit"]]
     if any(row.get("estimated_cost_usd") is None for row in billed_rows):
         return None
     return sum(float(row.get("estimated_cost_usd") or 0.0) for row in billed_rows)
@@ -344,28 +504,35 @@ def write_data_card(
     generated_at: str,
     stats: dict[str, Any],
     complete: bool,
+    validator_provider: str | None = None,
+    validator_model: str | None = None,
+    shared_validator_model: bool = True,
 ) -> None:
     cost = stats.get("total_usage_cost_usd")
     cost_text = "unavailable for this provider/model" if cost is None else f"${float(cost):.6f} USD"
     rejection_lines = [
-        "| Partition | Type | Candidates | Accepted | Rejected | Rejection rate |",
-        "|---|---|---:|---:|---:|---:|",
+        "| Partition | Temporal tag | Type | Candidates | Accepted | Rejected | Rejection rate |",
+        "|---|---|---|---:|---:|---:|---:|",
     ]
-    for partition, type_stats in sorted(stats.get("by_partition_type", {}).items()):
-        for question_type, values in sorted(type_stats.items()):
-            candidates = values.get("candidates", 0)
-            rejected = values.get("rejected", 0)
-            rate = rejected / candidates if candidates else 0.0
-            rejection_lines.append(
-                f"| {partition} | {question_type} | {candidates} | {values.get('accepted', 0)} | {rejected} | {rate:.2%} |"
-            )
+    for partition, tag_stats in sorted(stats.get("by_partition_tag_type", {}).items()):
+        for temporal_tag, type_stats in sorted(tag_stats.items()):
+            for question_type, values in sorted(type_stats.items()):
+                candidates = values.get("candidates", 0)
+                rejected = values.get("rejected", 0)
+                rate = rejected / candidates if candidates else 0.0
+                rejection_lines.append(
+                    f"| {partition} | {temporal_tag} | {question_type} | {candidates} | {values.get('accepted', 0)} | {rejected} | {rate:.2%} |"
+                )
     rejection_reasons = [
-        "| Type | Rejection reason | Count |",
-        "|---|---|---:|",
+        "| Temporal tag | Type | Rejection reason | Count |",
+        "|---|---|---|---:|",
     ]
-    for question_type, reasons in sorted(stats.get("rejection_reasons", {}).items()):
-        for reason, count in sorted(reasons.items()):
-            rejection_reasons.append(f"| {question_type} | {reason} | {count} |")
+    for temporal_tag, type_reasons in sorted(stats.get("rejection_reasons", {}).items()):
+        for question_type, reasons in sorted(type_reasons.items()):
+            for reason, count in sorted(reasons.items()):
+                rejection_reasons.append(
+                    f"| {temporal_tag} | {question_type} | {reason} | {count} |"
+                )
     lines = [
         "# Synthetic QA data card",
         "",
@@ -378,9 +545,11 @@ def write_data_card(
         "## Model, prompts, and generation date",
         "",
         f"- Provider: `{provider}`",
-        f"- Model: `{model}`",
+        f"- Generator model: `{provider}/{model}`",
+        f"- Validator model: `{validator_provider or provider}/{validator_model or model}`",
+        f"- Generator/validator setup: {'same model with a separate validator prompt (warning emitted)' if shared_validator_model else 'distinct validator model configured via VALIDATOR_PROVIDER/VALIDATOR_MODEL'}.",
         f"- Generation date (UTC): `{generated_at}`",
-        "- Prompt templates: `qa/prompts/chunk_questions.md`, `multi_rule.md`, `unanswerable.md`, `validate_answerable.md`, and `validate_unanswerable.md`.",
+        "- Prompt templates: `qa/prompts/chunk_questions.md`, `multi_rule.md`, `unanswerable.md`, `validate_answerable_batch.md`, and `validate_unanswerable_batch.md`.",
         "- Every provider response is cached locally by model and prompt SHA-256; cache and usage log are gitignored.",
         f"- API usage: {stats.get('api_calls_this_run', 0)} uncached requests, {stats.get('prompt_tokens_this_run', 0)} input tokens, {stats.get('completion_tokens_this_run', 0)} output tokens.",
         f"- Token-derived metered-cost estimate: {cost_text}; this is a usage-based estimate, not an account invoice.",
@@ -412,7 +581,6 @@ def _generate_unanswerable(
     question_index: int,
     corpus_version: str,
     retriever: Any,
-    deduplicator: SemanticDeduplicator,
     dry_run: bool,
 ) -> tuple[dict[str, Any] | None, str]:
     from retrieval.hybrid import read_chunks
@@ -427,7 +595,7 @@ def _generate_unanswerable(
         CANDIDATE_INDEX=str(question_index),
     )
     try:
-        generated = parse_json(_call(client, prompt, "unanswerable generation", dry_run, 250))
+        generated = parse_json(_call(client, prompt, "unanswerable generation", dry_run, 300, []))
     except (json.JSONDecodeError, TypeError):
         return None, "invalid_generation_json"
     question = str(generated.get("question", "")).strip()
@@ -435,23 +603,9 @@ def _generate_unanswerable(
     if reasons:
         return None, ",".join(reasons)
     retrieved = retriever.search(question, k=10)
-    prompt = prompt_template(
-        "validate_unanswerable.md",
-        QUESTION=question,
-        RETRIEVED_CHUNKS_JSON=_render_gold_chunks(retrieved),
-    )
-    try:
-        validation = parse_json(_call(client, prompt, "unanswerable validation", dry_run, 250))
-    except (json.JSONDecodeError, TypeError):
-        return None, "invalid_validator_json"
-    if validation.get("none_of_chunks_answer") is not True:
-        return None, f"validator_found_answer:{validation.get('reason', '')}".strip(":")
-    if validation.get("natural_team_question") is not True:
-        return None, "unnatural_question"
-    if not deduplicator.accept(question):
-        return None, "near_duplicate"
     return (
         {
+            "candidate_id": f"unanswerable-{question_index}",
             "question": question,
             "type": UNANSWERABLE_TYPE,
             "gold_chunk_ids": [],
@@ -459,6 +613,8 @@ def _generate_unanswerable(
             "partition": "",
             "corpus_version": corpus_version,
             "generator_model": client.model,
+            "temporal_tag": "not_applicable",
+            "retrieved_chunks": retrieved,
         },
         "",
     )
@@ -489,13 +645,16 @@ def run_dry_run(
     client: Any,
     chunks: list[dict[str, Any]],
     *,
+    validator_client: Any | None = None,
     dry_run: bool = True,
 ) -> dict[str, Any]:
+    validator_client = validator_client or client
     sample = [chunk for chunk in chunks if _eligible(chunk)][:5]
     if len(sample) < 5:
         raise ValueError("Dry-run needs five eligible chunks in the source corpus.")
     summary: dict[str, Counter[str]] = defaultdict(Counter)
     rejection_reasons: Counter[tuple[str, str]] = Counter()
+    candidates: list[dict[str, Any]] = []
     for chunk in sample:
         prompt = prompt_template(
             "chunk_questions.md",
@@ -504,7 +663,14 @@ def run_dry_run(
             CHUNK_TEXT=_chunk_text(chunk),
         )
         generated = parse_json(
-            _call(client, prompt, "direct and compliance generation", dry_run, 900)
+            _call(
+                client,
+                prompt,
+                "direct and compliance generation",
+                dry_run,
+                900,
+                [str(chunk["chunk_id"])],
+            )
         )
         for question_type, key in (
             ("direct_lookup", "direct_lookup"),
@@ -523,6 +689,10 @@ def run_dry_run(
                 continue
             question = str(item["question"])
             answer = str(item["short_gold_answer"])
+            print(
+                f"Parsed question {chunk['chunk_id']} / {question_type}: "
+                f"{json.dumps({'question': question, 'short_gold_answer': answer}, ensure_ascii=False)}"
+            )
             if quality_reasons(question, [_chunk_text(chunk)]):
                 reasons = quality_reasons(question, [_chunk_text(chunk)])
                 summary[question_type]["rejected"] += 1
@@ -530,20 +700,145 @@ def run_dry_run(
                 for reason in reasons:
                     rejection_reasons[(question_type, reason)] += 1
                 continue
-            valid, reason = _validate_answerable(client, question, answer, [chunk], dry_run)
+            candidates.append(
+                {
+                    "candidate_id": f"{chunk['chunk_id']}:{question_type}",
+                    "type": question_type,
+                    "question": question,
+                    "short_gold_answer": answer,
+                    "chunks": [chunk],
+                }
+            )
+    sibling_pair = next(
+        (siblings[:2] for siblings in _group_chunks(sample).values() if len(siblings) >= 2),
+        None,
+    )
+    if sibling_pair:
+        multi_prompt = prompt_template(
+            "multi_rule.md", SOURCES_JSON=_render_gold_chunks(sibling_pair)
+        )
+        multi_generated = parse_json(
+            _call(
+                client,
+                multi_prompt,
+                "dry-run multi-rule generation",
+                dry_run,
+                600,
+                [str(chunk["chunk_id"]) for chunk in sibling_pair],
+            )
+        )
+        multi_question = str(multi_generated.get("question", ""))
+        multi_answer = str(multi_generated.get("short_gold_answer", ""))
+        print(
+            "Parsed question (multi_rule): "
+            + json.dumps(
+                {"question": multi_question, "short_gold_answer": multi_answer}, ensure_ascii=False
+            )
+        )
+        summary["multi_rule"]["candidates"] += 1
+        reasons = quality_reasons(multi_question, [_chunk_text(chunk) for chunk in sibling_pair])
+        if reasons:
+            summary["multi_rule"]["rejected"] += 1
+            summary["multi_rule"]["quality_rejected"] += 1
+            for reason in reasons:
+                rejection_reasons[("multi_rule", reason)] += 1
+        else:
+            candidates.append(
+                {
+                    "candidate_id": "dry-run:multi_rule",
+                    "type": "multi_rule",
+                    "question": multi_question,
+                    "short_gold_answer": multi_answer,
+                    "chunks": sibling_pair,
+                }
+            )
+    for start in range(0, len(candidates), 10):
+        batch = candidates[start : start + 10]
+        verdicts = _validate_answerable_batch(validator_client, batch, dry_run)
+        for candidate in batch:
+            question_type = str(candidate["type"])
+            valid, reason = verdicts[str(candidate["candidate_id"])]
             if valid:
                 summary[question_type]["accepted"] += 1
             else:
                 summary[question_type]["rejected"] += 1
                 summary[question_type]["validation_rejected"] += 1
                 rejection_reasons[(question_type, f"validation:{reason}")] += 1
+    all_chunks = [chunk for chunk in chunks if _eligible(chunk)]
+    context_text = "\n".join(
+        f"{' > '.join(map(str, chunk.get('section_path', [])))}: {chunk['text']}"
+        for chunk in sample
+    )
+    unanswerable_prompt = prompt_template(
+        "unanswerable.md", CONTEXT_TEXT=context_text, CANDIDATE_INDEX="dry-run"
+    )
+    unanswerable_generated = parse_json(
+        _call(client, unanswerable_prompt, "dry-run unanswerable generation", dry_run, 300)
+    )
+    unanswerable_question = str(unanswerable_generated.get("question", "")).strip()
+    print(f"Parsed question (unanswerable): {json.dumps({'question': unanswerable_question})}")
+    summary[UNANSWERABLE_TYPE]["candidates"] += 1
+    unanswerable_reasons = quality_reasons(unanswerable_question, [])
+    if unanswerable_reasons:
+        summary[UNANSWERABLE_TYPE]["rejected"] += 1
+        summary[UNANSWERABLE_TYPE]["quality_rejected"] += 1
+        for reason in unanswerable_reasons:
+            rejection_reasons[(UNANSWERABLE_TYPE, reason)] += 1
+    else:
+        from retrieval.hybrid import BM25Index
+
+        bm25 = BM25Index([str(chunk["text"]) for chunk in all_chunks])
+        ranked_ids = bm25.rank(unanswerable_question, 10)
+        retrieved_chunks = [
+            {**all_chunks[index], "score": bm25.scores(unanswerable_question)[index]}
+            for index in ranked_ids
+        ]
+        unanswerable_candidate = {
+            "candidate_id": "dry-run:unanswerable",
+            "question": unanswerable_question,
+            "retrieved_chunks": retrieved_chunks,
+        }
+        unanswerable_verdict = _validate_unanswerable_batch(
+            validator_client, [unanswerable_candidate], dry_run
+        )["dry-run:unanswerable"]
+        if unanswerable_verdict[0]:
+            summary[UNANSWERABLE_TYPE]["accepted"] += 1
+        else:
+            summary[UNANSWERABLE_TYPE]["rejected"] += 1
+            summary[UNANSWERABLE_TYPE]["validation_rejected"] += 1
+            rejection_reasons[(UNANSWERABLE_TYPE, f"validation:{unanswerable_verdict[1]}")] += 1
+    usage = list(client.usage)
+    if validator_client is not client:
+        usage.extend(validator_client.usage)
+    call_costs: dict[str, dict[str, float]] = defaultdict(
+        lambda: {"cost": 0.0, "prompt_tokens": 0.0, "completion_tokens": 0.0}
+    )
+    for row in usage:
+        ids = sorted(set(map(str, row.get("chunk_ids", []))))
+        if not ids:
+            continue
+        cost = float(row.get("estimated_cost_usd") or 0.0)
+        for chunk_id in ids:
+            call_costs[chunk_id]["cost"] += cost / len(ids)
+            call_costs[chunk_id]["prompt_tokens"] += int(row.get("prompt_tokens", 0)) / len(ids)
+            call_costs[chunk_id]["completion_tokens"] += int(row.get("completion_tokens", 0)) / len(
+                ids
+            )
+    billed_rows = [row for row in usage if not row["cache_hit"]]
+    cost = (
+        None
+        if any(row.get("estimated_cost_usd") is None for row in billed_rows)
+        else sum(float(row.get("estimated_cost_usd") or 0.0) for row in billed_rows)
+    )
     return {
         "sampled_chunks": len(sample),
-        "api_calls_this_run": client.calls_this_run,
+        "api_calls_this_run": sum(int(row.get("api_attempts", 0)) for row in usage),
         "questions": {key: dict(value) for key, value in summary.items()},
-        "prompt_tokens_this_run": sum(int(row["prompt_tokens"]) for row in client.usage),
-        "completion_tokens_this_run": sum(int(row["completion_tokens"]) for row in client.usage),
-        "total_usage_cost_usd": _run_cost_usd(client),
+        "prompt_tokens_this_run": sum(int(row["prompt_tokens"]) for row in usage),
+        "completion_tokens_this_run": sum(int(row["completion_tokens"]) for row in usage),
+        "total_usage_cost_usd": cost,
+        "cost_per_chunk": dict(call_costs),
+        "cache_hits": sum(bool(row["cache_hit"]) for row in usage),
         "rejection_reasons": {
             question_type: {
                 reason: count
@@ -571,10 +866,25 @@ def target_call_plan(targets: dict[str, int] = TARGETS) -> dict[str, int]:
                 "unanswerable": unanswerable,
             }
         )
-        calls += single // 2 + single + 2 * multi + 2 * unanswerable
+        calls += single // 2 + multi + unanswerable
+    answerable_count = questions["single_answerable"] + questions["multi_rule"]
+    validation_calls = (answerable_count + 9) // 10 + (questions["unanswerable"] + 9) // 10
+    calls += validation_calls
+    single_generation_calls = questions["single_answerable"] // 2
+    multi_generation_calls = questions["multi_rule"]
+    unanswerable_generation_calls = questions["unanswerable"]
+    answerable_validation_calls = (answerable_count + 9) // 10
+    unanswerable_validation_calls = (questions["unanswerable"] + 9) // 10
     return {
         **questions,
         "total_questions": sum(targets.values()),
+        "single_generation_calls": single_generation_calls,
+        "multi_generation_calls": multi_generation_calls,
+        "unanswerable_generation_calls": unanswerable_generation_calls,
+        "answerable_validation_calls": answerable_validation_calls,
+        "unanswerable_validation_calls": unanswerable_validation_calls,
+        "generation_calls": calls - validation_calls,
+        "validation_calls": validation_calls,
         "uncached_calls": calls,
     }
 
@@ -582,6 +892,7 @@ def target_call_plan(targets: dict[str, int] = TARGETS) -> dict[str, int]:
 def run_generation(
     client: Any,
     *,
+    validator_client: Any | None = None,
     targets: dict[str, int] = TARGETS,
     data_dir: Path = DATA_DIR,
     qa_dir: Path = QA_DIR,
@@ -589,9 +900,14 @@ def run_generation(
     deduplicator: SemanticDeduplicator | None = None,
     max_candidates: int | None = None,
 ) -> dict[str, Any]:
-    from qa.splits import build_rule_assignments, load_split_data
+    from qa.splits import build_rule_assignments, load_split_data, temporal_rule_tags
+
+    validator_client = validator_client or client
 
     chunks_by_version, temporal_rule_ids, _ = load_split_data(data_dir)
+    temporal_tags = temporal_rule_tags(
+        temporal_rule_ids, chunks_by_version["2025_v1.1"], chunks_by_version["2026_v1.1"]
+    )
     all_rule_ids = {
         str(chunk["rule_id"]) for corpus in chunks_by_version.values() for chunk in corpus
     }
@@ -619,13 +935,81 @@ def run_generation(
     rejection_path = qa_dir / "rejections.jsonl"
     rejections = read_jsonl(rejection_path)
 
-    def reject(partition: str, question_type: str, reason: str) -> None:
-        _record_rejection(rejections, partition, question_type, reason)
+    def reject(
+        partition: str, question_type: str, reason: str, temporal_tag: str = "not_temporal"
+    ) -> None:
+        _record_rejection(rejections, partition, question_type, reason, temporal_tag)
         write_jsonl_atomic(rejection_path, rejections)
 
     retrievers: dict[str, Any] = {}
 
-    def accept_candidate(
+    pending_answerable: list[dict[str, Any]] = []
+    pending_unanswerable: list[dict[str, Any]] = []
+
+    def tag_for_chunks(gold_chunks: list[dict[str, Any]]) -> str:
+        tags = {
+            temporal_tags[str(chunk["rule_id"])]
+            for chunk in gold_chunks
+            if str(chunk["rule_id"]) in temporal_tags
+        }
+        if not tags:
+            return "not_temporal"
+        return next(iter(tags)) if len(tags) == 1 else "mixed"
+
+    def flush_answerable() -> None:
+        batch = pending_answerable[:10]
+        if not batch:
+            return
+        del pending_answerable[: len(batch)]
+        verdicts = _validate_answerable_batch(validator_client, batch, dry_run)
+        for candidate in batch:
+            partition = str(candidate["partition"])
+            question_type = str(candidate["type"])
+            valid, reason = verdicts[str(candidate["candidate_id"])]
+            if not valid:
+                reject(
+                    partition,
+                    question_type,
+                    f"validation:{reason}",
+                    str(candidate["temporal_tag"]),
+                )
+                continue
+            if not deduplicator.accept(str(candidate["question"])):
+                reject(partition, question_type, "near_duplicate", str(candidate["temporal_tag"]))
+                continue
+            record = _qa_record(
+                question=str(candidate["question"]),
+                question_type=question_type,
+                chunks=candidate["chunks"],
+                corpus_version=str(candidate["corpus_version"]),
+                partition=partition,
+                model=client.model,
+                answer=str(candidate["short_gold_answer"]),
+                temporal_tag=str(candidate["temporal_tag"]),
+            )
+            prior[partition].append(record)
+            _persist_partition(partition, prior[partition], qa_dir)
+
+    def flush_unanswerable() -> None:
+        batch = pending_unanswerable[:10]
+        if not batch:
+            return
+        del pending_unanswerable[: len(batch)]
+        verdicts = _validate_unanswerable_batch(validator_client, batch, dry_run)
+        for candidate in batch:
+            partition = str(candidate["partition"])
+            valid, reason = verdicts[str(candidate["candidate_id"])]
+            if not valid:
+                reject(partition, UNANSWERABLE_TYPE, f"validation:{reason}", "not_applicable")
+                continue
+            if not deduplicator.accept(str(candidate["question"])):
+                reject(partition, UNANSWERABLE_TYPE, "near_duplicate", "not_applicable")
+                continue
+            record = {key: value for key, value in candidate.items() if key != "retrieved_chunks"}
+            prior[partition].append(record)
+            _persist_partition(partition, prior[partition], qa_dir)
+
+    def stage_candidate(
         partition: str,
         question_type: str,
         question: str,
@@ -634,28 +1018,25 @@ def run_generation(
         corpus_version: str,
     ) -> None:
         candidate_checks[(partition, question_type)] += 1
+        temporal_tag = tag_for_chunks(gold_chunks)
         quality = quality_reasons(question, [_chunk_text(chunk) for chunk in gold_chunks])
         if quality:
-            reject(partition, question_type, ",".join(quality))
+            reject(partition, question_type, ",".join(quality), temporal_tag)
             return
-        valid, reason = _validate_answerable(client, question, answer, gold_chunks, dry_run)
-        if not valid:
-            reject(partition, question_type, f"validation:{reason}")
-            return
-        if not deduplicator.accept(question):
-            reject(partition, question_type, "near_duplicate")
-            return
-        record = _qa_record(
-            question=question,
-            question_type=question_type,
-            chunks=gold_chunks,
-            corpus_version=corpus_version,
-            partition=partition,
-            model=client.model,
-            answer=answer,
+        pending_answerable.append(
+            {
+                "candidate_id": f"{partition}:{candidate_checks[(partition, question_type)]}",
+                "partition": partition,
+                "type": question_type,
+                "question": question,
+                "short_gold_answer": answer,
+                "chunks": gold_chunks,
+                "corpus_version": corpus_version,
+                "temporal_tag": temporal_tag,
+            }
         )
-        prior[partition].append(record)
-        _persist_partition(partition, prior[partition], qa_dir)
+        if len(pending_answerable) >= 10:
+            flush_answerable()
 
     for partition, target in targets.items():
         existing_counts = Counter(str(row["type"]) for row in prior[partition])
@@ -688,13 +1069,25 @@ def run_generation(
             )
             try:
                 generated = parse_json(
-                    _call(client, prompt, f"{partition} single questions", dry_run, 900)
+                    _call(
+                        client,
+                        prompt,
+                        f"{partition} single questions",
+                        dry_run,
+                        900,
+                        [str(chunk["chunk_id"])],
+                    )
                 )
             except (json.JSONDecodeError, TypeError):
                 for question_type, needed in singles_need.items():
                     if needed > 0:
                         candidate_checks[(partition, question_type)] += 1
-                        reject(partition, question_type, "invalid_generation_json")
+                        reject(
+                            partition,
+                            question_type,
+                            "invalid_generation_json",
+                            tag_for_chunks([chunk]),
+                        )
                 continue
             for question_type in ("direct_lookup", "compliance_style"):
                 if singles_need[question_type] <= 0 or question_type in prior_types:
@@ -702,7 +1095,7 @@ def run_generation(
                 candidate = generated.get(question_type, {})
                 if not isinstance(candidate, dict):
                     candidate = {}
-                accept_candidate(
+                stage_candidate(
                     partition,
                     question_type,
                     str(candidate.get("question", "")),
@@ -712,11 +1105,17 @@ def run_generation(
                 )
                 singles_need[question_type] = max(
                     single_target // 2
-                    - sum(1 for row in prior[partition] if row["type"] == question_type),
+                    - sum(1 for row in prior[partition] if row["type"] == question_type)
+                    - sum(
+                        candidate["type"] == question_type and candidate["partition"] == partition
+                        for candidate in pending_answerable
+                    ),
                     0,
                 )
             if max_candidates is not None and sum(candidate_checks.values()) >= max_candidates:
                 break
+
+        flush_answerable()
 
         sibling_groups = _group_chunks(chunks)
         pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
@@ -743,19 +1142,36 @@ def run_generation(
             )
             try:
                 generated = parse_json(
-                    _call(client, prompt, f"{partition} multi-rule", dry_run, 500)
+                    _call(
+                        client,
+                        prompt,
+                        f"{partition} multi-rule",
+                        dry_run,
+                        600,
+                        [str(left["chunk_id"]), str(right["chunk_id"])],
+                    )
                 )
             except (json.JSONDecodeError, TypeError):
                 candidate_checks[(partition, "multi_rule")] += 1
-                reject(partition, "multi_rule", "invalid_generation_json")
+                reject(
+                    partition,
+                    "multi_rule",
+                    "invalid_generation_json",
+                    tag_for_chunks([left, right]),
+                )
                 continue
             if not isinstance(generated.get("question"), str) or not isinstance(
                 generated.get("short_gold_answer"), str
             ):
                 candidate_checks[(partition, "multi_rule")] += 1
-                reject(partition, "multi_rule", "invalid_generation_shape")
+                reject(
+                    partition,
+                    "multi_rule",
+                    "invalid_generation_shape",
+                    tag_for_chunks([left, right]),
+                )
                 continue
-            accept_candidate(
+            stage_candidate(
                 partition,
                 "multi_rule",
                 str(generated.get("question", "")),
@@ -764,12 +1180,24 @@ def run_generation(
                 SOURCE_VERSION,
             )
             multi_need = max(
-                multi_target - sum(1 for row in prior[partition] if row["type"] == "multi_rule"), 0
+                multi_target
+                - sum(1 for row in prior[partition] if row["type"] == "multi_rule")
+                - sum(
+                    candidate["type"] == "multi_rule" and candidate["partition"] == partition
+                    for candidate in pending_answerable
+                ),
+                0,
             )
             if max_candidates is not None and sum(candidate_checks.values()) >= max_candidates:
                 break
 
-        unanswerable_need = max(unanswerable_target - existing_counts[UNANSWERABLE_TYPE], 0)
+        flush_answerable()
+
+        unanswerable_need = max(
+            unanswerable_target
+            - sum(1 for row in prior[partition] if row["type"] == UNANSWERABLE_TYPE),
+            0,
+        )
         source_version = TEMPORAL_VERSION if partition == "shift_temporal" else SOURCE_VERSION
         if unanswerable_need > 0:
             if source_version not in retrievers:
@@ -777,31 +1205,35 @@ def run_generation(
 
                 retrievers[source_version] = HybridRetriever.from_version(source_version)
             attempt = 0
-            while unanswerable_need > 0:
-                candidate_checks[(partition, UNANSWERABLE_TYPE)] += 1
-                question_record, failure = _generate_unanswerable(
-                    client,
-                    attempt,
-                    source_version,
-                    retrievers[source_version],
-                    deduplicator,
-                    dry_run,
-                )
-                attempt += 1
-                if question_record is None:
-                    reject(partition, UNANSWERABLE_TYPE, failure)
-                else:
-                    question_record["partition"] = partition
-                    prior[partition].append(question_record)
-                    _persist_partition(partition, prior[partition], qa_dir)
-                    unanswerable_need = max(
-                        unanswerable_target
-                        - sum(1 for row in prior[partition] if row["type"] == UNANSWERABLE_TYPE),
-                        0,
+            while unanswerable_need > 0 and attempt < max(10, unanswerable_target * 10):
+                batch_goal = min(10, unanswerable_need)
+                while len(pending_unanswerable) < batch_goal:
+                    if (
+                        max_candidates is not None
+                        and sum(candidate_checks.values()) >= max_candidates
+                    ):
+                        break
+                    candidate_checks[(partition, UNANSWERABLE_TYPE)] += 1
+                    question_record, failure = _generate_unanswerable(
+                        client,
+                        attempt,
+                        source_version,
+                        retrievers[source_version],
+                        dry_run,
                     )
+                    attempt += 1
+                    if question_record is None:
+                        reject(partition, UNANSWERABLE_TYPE, failure, "not_applicable")
+                    else:
+                        question_record["partition"] = partition
+                        pending_unanswerable.append(question_record)
+                flush_unanswerable()
+                unanswerable_need = max(
+                    unanswerable_target
+                    - sum(1 for row in prior[partition] if row["type"] == UNANSWERABLE_TYPE),
+                    0,
+                )
                 if max_candidates is not None and sum(candidate_checks.values()) >= max_candidates:
-                    break
-                if attempt >= max(10, unanswerable_target * 10):
                     break
 
         if dry_run:
@@ -809,10 +1241,22 @@ def run_generation(
 
     by_partition_type: dict[str, dict[str, dict[str, int]]] = defaultdict(dict)
     rejection_counts: dict[tuple[str, str], Counter[str]] = defaultdict(Counter)
-    rejection_reasons: dict[str, Counter[str]] = defaultdict(Counter)
+    tagged_counts: dict[tuple[str, str, str], Counter[str]] = defaultdict(Counter)
+    rejection_reasons: dict[str, dict[str, Counter[str]]] = defaultdict(
+        lambda: defaultdict(Counter)
+    )
     for row in rejections:
         rejection_counts[(str(row["partition"]), str(row["type"]))]["rejected"] += 1
-        rejection_reasons[str(row["type"])][str(row["reason"])] += 1
+        tagged_counts[
+            (
+                str(row["partition"]),
+                str(row.get("temporal_tag", "not_temporal")),
+                str(row["type"]),
+            )
+        ]["rejected"] += 1
+        rejection_reasons[str(row.get("temporal_tag", "not_temporal"))][str(row["type"])][
+            str(row["reason"])
+        ] += 1
     for partition, rows in prior.items():
         all_types = {str(row["type"]) for row in rows} | {
             question_type
@@ -827,30 +1271,66 @@ def run_generation(
                 "accepted": accepted,
                 "rejected": rejected,
             }
+        for row in rows:
+            tagged_counts[
+                (
+                    partition,
+                    str(row.get("temporal_tag", "not_temporal")),
+                    str(row["type"]),
+                )
+            ]["accepted"] += 1
+    by_partition_tag_type: dict[str, dict[str, dict[str, dict[str, int]]]] = defaultdict(
+        lambda: defaultdict(dict)
+    )
+    for (partition, temporal_tag, question_type), counts in tagged_counts.items():
+        accepted = counts["accepted"]
+        rejected = counts["rejected"]
+        by_partition_tag_type[partition][temporal_tag][question_type] = {
+            "candidates": accepted + rejected,
+            "accepted": accepted,
+            "rejected": rejected,
+        }
+    usage = _combined_usage(client, validator_client)
     result = {
         "by_partition_type": by_partition_type,
+        "by_partition_tag_type": by_partition_tag_type,
         "accepted": dict(Counter(str(row["type"]) for rows in prior.values() for row in rows)),
         "rejections": len(rejections),
-        "api_calls_this_run": client.calls_this_run,
-        "prompt_tokens_this_run": sum(int(row["prompt_tokens"]) for row in client.usage),
-        "completion_tokens_this_run": sum(int(row["completion_tokens"]) for row in client.usage),
-        "total_usage_cost_usd": _run_cost_usd(client),
+        "api_calls_this_run": client.budget.calls_this_run,
+        "prompt_tokens_this_run": sum(int(row["prompt_tokens"]) for row in usage),
+        "completion_tokens_this_run": sum(int(row["completion_tokens"]) for row in usage),
+        "total_usage_cost_usd": _run_cost_usd(client, validator_client),
         "rejection_reasons": {
-            question_type: dict(reasons) for question_type, reasons in rejection_reasons.items()
+            temporal_tag: {
+                question_type: dict(reasons) for question_type, reasons in type_reasons.items()
+            }
+            for temporal_tag, type_reasons in rejection_reasons.items()
         },
     }
     if not dry_run:
-        rejection_reason_counts: dict[str, Counter[str]] = defaultdict(Counter)
+        rejection_reason_counts: dict[str, dict[str, Counter[str]]] = defaultdict(
+            lambda: defaultdict(Counter)
+        )
         for row in rejections:
-            rejection_reason_counts[str(row["type"])][str(row["reason"])] += 1
+            rejection_reason_counts[str(row.get("temporal_tag", "not_temporal"))][str(row["type"])][
+                str(row["reason"])
+            ] += 1
         write_data_card(
             provider=client.provider,
             model=client.model,
             generated_at=datetime.now(UTC).date().isoformat(),
             stats=result,
+            validator_provider=validator_client.provider,
+            validator_model=validator_client.model,
+            shared_validator_model=(
+                client.provider == validator_client.provider
+                and client.model == validator_client.model
+            ),
             rejection_reasons={
-                question_type: dict(reasons)
-                for question_type, reasons in rejection_reason_counts.items()
+                temporal_tag: {
+                    question_type: dict(reasons) for question_type, reasons in type_reasons.items()
+                }
+                for temporal_tag, type_reasons in rejection_reason_counts.items()
             },
             complete=all(
                 sum(str(row["type"]) == question_type for row in prior[partition]) >= target
@@ -866,6 +1346,84 @@ def run_generation(
     return result
 
 
+def _project_full_run_cost(usage: list[dict[str, Any]], plan: dict[str, int]) -> float | None:
+    if any(
+        (
+            row.get("historical_estimated_cost_usd")
+            if row.get("cache_hit")
+            else row.get("estimated_cost_usd")
+        )
+        is None
+        for row in usage
+    ):
+        return None
+    categories = {
+        "single_generation_calls": [
+            row for row in usage if row.get("call_label") == "direct and compliance generation"
+        ],
+        "multi_generation_calls": [
+            row for row in usage if row.get("call_label") == "dry-run multi-rule generation"
+        ],
+        "unanswerable_generation_calls": [
+            row for row in usage if row.get("call_label") == "dry-run unanswerable generation"
+        ],
+    }
+    validation_rows = [row for row in usage if "validation batch" in str(row.get("call_label", ""))]
+    answerable_validation = [
+        row for row in validation_rows if str(row["call_label"]).startswith("answerable ")
+    ]
+    unanswerable_validation = [
+        row for row in validation_rows if str(row["call_label"]).startswith("unanswerable ")
+    ]
+
+    def cost_per_call(rows: list[dict[str, Any]]) -> float | None:
+        if not rows:
+            return None
+        return sum(
+            float(
+                row.get("historical_estimated_cost_usd")
+                if row.get("cache_hit")
+                else row.get("estimated_cost_usd") or 0.0
+            )
+            for row in rows
+        ) / len(rows)
+
+    projection = 0.0
+    for key, rows in categories.items():
+        unit_cost = cost_per_call(rows)
+        if unit_cost is None:
+            return None
+        projection += unit_cost * plan[key]
+
+    def cost_per_candidate(rows: list[dict[str, Any]]) -> float | None:
+        candidate_count = sum(
+            int(re.search(r"\((\d+)\)$", str(row.get("call_label", ""))).group(1))
+            for row in rows
+            if re.search(r"\((\d+)\)$", str(row.get("call_label", "")))
+        )
+        if not candidate_count:
+            return None
+        return (
+            sum(
+                float(
+                    row.get("historical_estimated_cost_usd")
+                    if row.get("cache_hit")
+                    else row.get("estimated_cost_usd") or 0.0
+                )
+                for row in rows
+            )
+            / candidate_count
+        )
+
+    answerable_unit = cost_per_candidate(answerable_validation)
+    unanswerable_unit = cost_per_candidate(unanswerable_validation)
+    if answerable_unit is None or unanswerable_unit is None:
+        return None
+    projection += answerable_unit * (plan["single_answerable"] + plan["multi_rule"])
+    projection += unanswerable_unit * plan["unanswerable"]
+    return projection
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -875,6 +1433,14 @@ def main() -> None:
     )
     parser.add_argument(
         "--max-calls", type=int, help="Maximum uncached provider requests for this invocation."
+    )
+    parser.add_argument(
+        "--daily-cap",
+        type=int,
+        default=int(os.environ["QA_DAILY_CALL_CAP"])
+        if os.environ.get("QA_DAILY_CALL_CAP")
+        else None,
+        help="Persistent maximum uncached requests per UTC day (also configurable as QA_DAILY_CALL_CAP).",
     )
     parser.add_argument(
         "--max-candidates", type=int, help="Optional QA candidate cap, separate from API-call cap."
@@ -902,14 +1468,60 @@ def main() -> None:
             )
     if args.max_calls < 0:
         parser.error("--max-calls must be non-negative")
+    if args.daily_cap is not None and args.daily_cap < 0:
+        parser.error("--daily-cap must be non-negative")
 
-    from qa.llm import CachedLLM, CallBudgetExceeded, LLMCallError
+    from qa.llm import (
+        CachedLLM,
+        CallBudget,
+        CallBudgetExceeded,
+        DailyBudgetReached,
+        LLMCallError,
+        selected_model,
+        selected_provider,
+    )
 
-    client = CachedLLM(max_calls=args.max_calls)
+    budget = CallBudget(args.max_calls, args.daily_cap, args.qa_dir / "daily_budget.json")
+    provider = selected_provider()
+    model = selected_model(provider)
+    validator_provider = os.environ.get("VALIDATOR_PROVIDER", provider).strip().lower()
+    if validator_provider not in {"gemini", "openai"}:
+        parser.error("VALIDATOR_PROVIDER must be either 'gemini' or 'openai'.")
+    validator_model = os.environ.get("VALIDATOR_MODEL", "").strip() or selected_model(
+        validator_provider
+    )
+    shared_validator_model = provider == validator_provider and model == validator_model
+    client = CachedLLM(
+        provider=provider,
+        model=model,
+        max_calls=args.max_calls,
+        daily_cap=args.daily_cap,
+        budget=budget,
+    )
+    validator_client = (
+        client
+        if shared_validator_model
+        else CachedLLM(
+            provider=validator_provider,
+            model=validator_model,
+            max_calls=args.max_calls,
+            daily_cap=args.daily_cap,
+            budget=budget,
+        )
+    )
+    if shared_validator_model:
+        print(
+            "WARNING: generator and validator share the same model; separate validation prompts are used."
+        )
+    else:
+        print(f"Validator configured: {validator_provider}/{validator_model}")
     if args.dry_run:
         chunks = _load_prompts_and_chunks(SOURCE_VERSION, args.data_dir)
         try:
-            result = run_dry_run(client, chunks, dry_run=True)
+            result = run_dry_run(client, chunks, validator_client=validator_client, dry_run=True)
+        except DailyBudgetReached as error:
+            print(f"Daily call cap reached: {error}", file=sys.stderr)
+            raise SystemExit(0) from None
         except (LLMCallError, CallBudgetExceeded) as error:
             print(f"Dry-run stopped: {error}", file=sys.stderr)
             if isinstance(error, LLMCallError) and "LLM_API_KEY" in str(error):
@@ -928,22 +1540,54 @@ def main() -> None:
         else:
             print(f"Measured token-derived cost this run: ${sample_cost:.6f} USD")
         plan = target_call_plan()
-        uncached_rows = [row for row in client.usage if not row["cache_hit"]]
-        projected = (
-            sample_cost / len(uncached_rows) * plan["uncached_calls"]
-            if uncached_rows and sample_cost is not None
-            else None
+        usage = _combined_usage(client, validator_client)
+        projected = _project_full_run_cost(usage, plan)
+        print("Dry-run token usage by call:")
+        for row in usage:
+            print(
+                json.dumps(
+                    {
+                        "label": row.get("call_label"),
+                        "chunks": row.get("chunk_ids", []),
+                        "cache_hit": row.get("cache_hit"),
+                        "prompt_tokens": row.get("prompt_tokens"),
+                        "completion_tokens": row.get("completion_tokens"),
+                        "incremental_cost_usd": row.get("estimated_cost_usd"),
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        print(
+            "Measured cost per sampled chunk (shared validation and pair-generation costs allocated evenly):"
         )
-        print(f"Projected full-run uncached requests: {plan['uncached_calls']}")
+        for chunk_id, values in sorted(result["cost_per_chunk"].items()):
+            print(
+                f"{chunk_id}: ${values['cost']:.8f} USD; "
+                f"input_tokens={values['prompt_tokens']:.1f}; "
+                f"output_tokens={values['completion_tokens']:.1f}"
+            )
+        print(f"Projected full-run request count: {plan['uncached_calls']}")
+        print(
+            "Call plan: "
+            f"{plan['generation_calls']} generation + {plan['validation_calls']} validation "
+            f"({plan['single_generation_calls']} per-chunk, "
+            f"{plan['multi_generation_calls']} multi-rule, "
+            f"{plan['unanswerable_generation_calls']} unanswerable generation)."
+        )
         if projected is not None:
-            print(f"Rough projected full-run token-derived cost: ${projected:.4f} USD")
+            print(f"Rough extrapolated full-run token-derived cost: ${projected:.4f} USD")
+            print(
+                "Projection uses nominal target call counts and sample token rates; "
+                "rejections, retries, and variable prompt lengths can change actual usage."
+            )
         else:
-            print("Full-run cost projection unavailable: no uncached priced sample calls.")
+            print("Full-run cost projection unavailable: a measured sample rate is missing.")
         write_data_card(
             provider=client.provider,
             model=client.model,
             generated_at=datetime.now(UTC).date().isoformat(),
             stats={
+                **result,
                 "by_partition_type": {
                     "dry-run": {
                         question_type: {
@@ -954,9 +1598,37 @@ def main() -> None:
                         for question_type, values in result["questions"].items()
                     }
                 },
-                **result,
+                "by_partition_tag_type": {
+                    "dry-run": {
+                        (
+                            "not_applicable"
+                            if question_type == UNANSWERABLE_TYPE
+                            else "not_temporal"
+                        ): {
+                            question_type: {
+                                "candidates": values.get("candidates", 0),
+                                "accepted": values.get("accepted", 0),
+                                "rejected": values.get("rejected", 0),
+                            }
+                        }
+                        for question_type, values in result["questions"].items()
+                    }
+                },
+                "rejection_reasons": {
+                    "not_temporal": {
+                        question_type: reasons
+                        for question_type, reasons in result["rejection_reasons"].items()
+                        if question_type != UNANSWERABLE_TYPE
+                    },
+                    "not_applicable": {
+                        UNANSWERABLE_TYPE: result["rejection_reasons"].get(UNANSWERABLE_TYPE, {})
+                    },
+                },
             },
             complete=False,
+            validator_provider=validator_provider,
+            validator_model=validator_model,
+            shared_validator_model=shared_validator_model,
         )
         return
 
@@ -964,21 +1636,29 @@ def main() -> None:
     try:
         result = run_generation(
             client,
+            validator_client=validator_client,
             data_dir=args.data_dir,
             qa_dir=args.qa_dir,
             deduplicator=deduplicator,
             max_candidates=args.max_candidates,
         )
+    except DailyBudgetReached as error:
+        print(f"Daily call cap reached: {error}", file=sys.stderr)
+        print(
+            "Accepted rows and cached responses were persisted; rerun after the UTC date changes.",
+            file=sys.stderr,
+        )
+        raise SystemExit(0) from None
     except (CallBudgetExceeded, LLMCallError) as error:
         print(f"Generation stopped: {error}", file=sys.stderr)
-        print(f"Uncached API attempts: {client.calls_this_run}", file=sys.stderr)
-        cost = _run_cost_usd(client)
+        print(f"Uncached API attempts: {budget.calls_this_run}", file=sys.stderr)
+        cost = _run_cost_usd(client, validator_client)
         if cost is None:
             print("Estimated metered cost unavailable for this provider/model.", file=sys.stderr)
         else:
             print(f"Estimated metered cost this run: ${cost:.6f} USD", file=sys.stderr)
         print(
-            "Any accepted rows were persisted; rerun with the same cache to resume.",
+            "Accepted rows and cached responses were persisted; rerun to resume. Daily-cap stops resume when the UTC date changes.",
             file=sys.stderr,
         )
         raise SystemExit(2) from None

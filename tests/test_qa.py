@@ -13,7 +13,8 @@ from qa.generate import (
     run_dry_run,
     target_call_plan,
 )
-from qa.llm import CachedLLM, CallBudgetExceeded, LLMResult
+from qa.llm import CachedLLM, CallBudget, CallBudgetExceeded, DailyBudgetReached, LLMResult
+from qa.splits import family_partition, temporal_rule_tags
 
 
 class FakeAdapter:
@@ -75,6 +76,18 @@ def test_llm_cache_and_budget_are_offline_and_never_store_key(tmp_path) -> None:
     assert "api_key" not in json.dumps(usage).lower()
 
 
+def test_daily_call_cap_persists_across_client_resumes(tmp_path) -> None:
+    state = tmp_path / "daily.json"
+    first = CallBudget(max_calls=10, daily_cap=1, state_path=state)
+    first.consume()
+    with pytest.raises(DailyBudgetReached):
+        first.consume()
+
+    resumed = CallBudget(max_calls=10, daily_cap=1, state_path=state)
+    with pytest.raises(DailyBudgetReached):
+        resumed.consume()
+
+
 def test_public_release_record_has_only_allowed_fields() -> None:
     row = {
         "question": "What should the team submit?",
@@ -108,12 +121,33 @@ class DryRunAdapter:
                     "short_gold_answer": "The approved plan is recorded before inspection.",
                 },
             }
-        else:
+        elif "one natural question" in prompt:
             result = {
-                "answerable_from_gold": True,
-                "answer_faithful": True,
-                "natural_team_question": True,
-                "reason": "The fixture supports the answer.",
+                "question": "How can our crew coordinate inspection timing with electrical paperwork?",
+                "short_gold_answer": "The team records the approved plan before inspection.",
+            }
+        elif "Write one plausible, concise question" in prompt:
+            result = {"question": "Where may our team store the event trailer overnight?"}
+        else:
+            candidates = json.loads(prompt.split("Candidates:\n", maxsplit=1)[1])
+            verdict = (
+                {
+                    "none_of_chunks_answer": True,
+                    "natural_team_question": True,
+                    "reason": "No retrieved chunk answers it.",
+                }
+                if "none_of_chunks_answer" in prompt
+                else {
+                    "answerable_from_gold": True,
+                    "answer_faithful": True,
+                    "natural_team_question": True,
+                    "reason": "The fixture supports the answer.",
+                }
+            )
+            result = {
+                "validations": [
+                    {"candidate_id": row["candidate_id"], **verdict} for row in candidates
+                ]
             }
         return LLMResult(json.dumps(result), model, 10, 8, 0.0001)
 
@@ -144,9 +178,11 @@ def test_dry_run_uses_five_chunks_and_validates_two_questions_each(tmp_path) -> 
     result = run_dry_run(client, chunks, dry_run=False)
 
     assert result["sampled_chunks"] == 5
-    assert result["api_calls_this_run"] == 15
+    assert result["api_calls_this_run"] == 10
     assert result["questions"]["direct_lookup"]["accepted"] == 5
     assert result["questions"]["compliance_style"]["accepted"] == 5
+    assert result["questions"]["multi_rule"]["accepted"] == 1
+    assert result["questions"]["unanswerable"]["accepted"] == 1
 
 
 def test_target_plan_is_capped_to_expected_partition_totals() -> None:
@@ -156,7 +192,9 @@ def test_target_plan_is_capped_to_expected_partition_totals() -> None:
     assert plan["single_answerable"] == 1820
     assert plan["multi_rule"] == 390
     assert plan["unanswerable"] == 390
-    assert plan["uncached_calls"] == 4290
+    assert plan["generation_calls"] == 1690
+    assert plan["validation_calls"] == 260
+    assert plan["uncached_calls"] == 1950
 
 
 def test_baseline_reports_unanswerable_scores_and_multirule_coverage() -> None:
@@ -178,6 +216,7 @@ def test_baseline_reports_unanswerable_scores_and_multirule_coverage() -> None:
             "gold_rule_ids": [],
             "gold_chunk_ids": [],
             "corpus_version": "2025_v1.1",
+            "temporal_tag": "new",
         },
         {
             "question": "How do the sibling requirements work together?",
@@ -185,6 +224,7 @@ def test_baseline_reports_unanswerable_scores_and_multirule_coverage() -> None:
             "gold_rule_ids": ["T3.2.1", "T3.2.2"],
             "gold_chunk_ids": ["chunk-a", "chunk-b"],
             "corpus_version": "2025_v1.1",
+            "temporal_tag": "changed",
         },
     ]
 
@@ -200,3 +240,60 @@ def test_baseline_reports_unanswerable_scores_and_multirule_coverage() -> None:
     assert unanswerable["recall@10"] is None
     assert "median=0.8100" in unanswerable["top1_score_distribution"]
     assert multi_rule["full_coverage@10"] == 1.0
+
+
+def test_temporal_tags_compare_normalized_rule_text() -> None:
+    prior = [
+        {"rule_id": "T3.2.1", "text": "Old wording continues."},
+        {"rule_id": "T3.2.2", "text": "Same wording."},
+    ]
+    current = [
+        {"rule_id": "T3.2.1", "text": "New wording continues."},
+        {"rule_id": "T3.2.2", "text": "Same   wording."},
+        {"rule_id": "T3.2.3", "text": "Brand new rule."},
+    ]
+
+    assert temporal_rule_tags({"T3.2.1", "T3.2.2", "T3.2.3"}, prior, current) == {
+        "T3.2.1": "changed",
+        "T3.2.2": "unchanged_text",
+        "T3.2.3": "new",
+    }
+
+
+def test_split_report_lists_family_concentration_and_unmatched_guesses(tmp_path) -> None:
+    from qa.splits import build_split_report
+
+    family = next(
+        f"T{number}.2" for number in range(1, 100) if family_partition(f"T{number}.2") == "train"
+    )
+    chunks_2025 = [
+        {
+            "rule_id": f"{family}.{number}",
+            "chunk_id": f"2025_v1.1:{family}.{number}",
+            "text": f"Rule text {number} differs.",
+            "token_count": 10,
+            "is_heading_like": False,
+        }
+        for number in range(1, 5)
+    ]
+    chunks_2026 = [dict(row, corpus_version="2026_v1.1") for row in chunks_2025]
+    report = tmp_path / "split.md"
+    build_split_report(
+        {"2025_v1.1": chunks_2025, "2026_v1.1": chunks_2026},
+        set(),
+        {
+            "unique_changelog_rule_ids": 1,
+            "matched_current_rule_ids": 0,
+            "unmatched_changelog_rule_ids": 1,
+            "match_rate": 0.0,
+            "unmatched_examples": ["T14.7"],
+            "unmatched_descriptions": {"T14.7": ["Removed redundant rule"]},
+        },
+        report,
+    )
+    content = report.read_text(encoding="utf-8")
+
+    assert "Five largest families per partition" in content
+    assert "YES" in content
+    assert "T14.7" in content
+    assert "Removed redundant rule" in content

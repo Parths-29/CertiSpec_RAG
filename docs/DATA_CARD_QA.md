@@ -1,6 +1,6 @@
 # Synthetic QA data card
 
-Status: not generated. `LLM_API_KEY` is not configured in the current process environment, so no provider requests, QA rows, rejection statistics, or API cost have been produced. The dry-run is limited to five chunks and 15 uncached calls (five generation plus ten validations).
+Status: not generated; the five-chunk dry-run was attempted but this worktree process did not expose `LLM_API_KEY`. No provider response, measured cost, or rejection rate is available. Full generation remains gated on a successful dry-run and review.
 
 ## Provenance
 
@@ -10,9 +10,12 @@ Questions are intended to be generated from locally rebuilt rule chunks. Train, 
 
 - Default provider: Gemini (`LLM_PROVIDER=gemini`).
 - Default model: `gemini-2.5-flash` (`LLM_MODEL` can override it).
+- Validation uses `VALIDATOR_PROVIDER` and `VALIDATOR_MODEL` when configured. Otherwise it uses the generator model with separate validation prompts, and the CLI prints a warning.
 - Generation date: pending a dry-run with a configured environment key.
-- Prompt templates are stored in `qa/prompts/`.
+- Prompt templates are stored in `qa/prompts/`, including batched validators that receive up to 10 candidates per request.
 - Successful provider responses are cached locally by model and prompt SHA-256; cache and usage logs are gitignored.
+- `--max-calls` caps uncached API attempts per run; `--daily-cap` (or `QA_DAILY_CALL_CAP`) persists a UTC-day limit so generation can resume after the daily counter resets.
+- The nominal plan is 1,690 generation calls and 260 batched validation calls (1,950 total) before retries or rejections.
 
 ## Rejection statistics
 
