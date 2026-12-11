@@ -63,10 +63,10 @@ def evaluate_partition(
     retriever = retriever_factory(version, embedding_mode=embedding_text)
     rankings = retriever.rank_many([str(row["question"]) for row in rows], k=10, candidate_pool=100)
     report_rows: list[dict[str, Any]] = []
-    by_type: dict[str, list[int]] = defaultdict(list)
+    by_type: dict[tuple[str, str], list[int]] = defaultdict(list)
     for index, row in enumerate(rows):
-        by_type[str(row["type"])].append(index)
-    for question_type, indices in sorted(by_type.items()):
+        by_type[(str(row["type"]), str(row.get("temporal_tag", "not_temporal")))].append(index)
+    for (question_type, temporal_tag), indices in sorted(by_type.items()):
         for method in METHODS:
             if question_type == "unanswerable":
                 top_scores = [
@@ -78,6 +78,7 @@ def evaluate_partition(
                     {
                         "partition": partition,
                         "type": question_type,
+                        "temporal_tag": temporal_tag,
                         "embedding_text": embedding_text,
                         "method": method,
                         "queries": len(indices),
@@ -110,6 +111,7 @@ def evaluate_partition(
                 {
                     "partition": partition,
                     "type": question_type,
+                    "temporal_tag": temporal_tag,
                     "embedding_text": embedding_text,
                     "method": method,
                     "queries": len(indices),
@@ -135,13 +137,13 @@ def render_markdown(results: list[dict[str, Any]]) -> str:
         "",
         "These are descriptive baselines, not a tuning loop. Do not tune against test_iid, shift_section, or shift_temporal.",
         "",
-        "| Partition | Type | Embedding text | Method | Queries | Recall@1 | Recall@5 | Recall@10 | MRR | Full coverage@10 | Unanswerable top-1 score distribution |",
-        "|---|---|---|---|---:|---:|---:|---:|---:|---:|---|",
+        "| Partition | Temporal tag | Type | Embedding text | Method | Queries | Recall@1 | Recall@5 | Recall@10 | MRR | Full coverage@10 | Unanswerable top-1 score distribution |",
+        "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---|",
     ]
     for row in results:
         full_coverage = format_metric(row["full_coverage@10"])
         lines.append(
-            f"| {row['partition']} | {row['type']} | {row['embedding_text']} | {row['method']} | "
+            f"| {row['partition']} | {row['temporal_tag']} | {row['type']} | {row['embedding_text']} | {row['method']} | "
             f"{row['queries']} | {format_metric(row['recall@1'])} | {format_metric(row['recall@5'])} | "
             f"{format_metric(row['recall@10'])} | {format_metric(row['mrr'])} | {full_coverage} | "
             f"{row['top1_score_distribution'] or 'n/a'} |"

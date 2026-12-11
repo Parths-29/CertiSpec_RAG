@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import re
+import unicodedata
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,19 @@ REPORT_PATH = ROOT / "docs" / "qa_split_report.md"
 SEED = "certispec-qa-split-v1"
 RULE_ID_RE = re.compile(r"^([A-Z]{1,3})\s*(\d+)(?:\.(\d+))?(?:\.\d+)*$")
 CHANGE_ID_RE = re.compile(r"^[A-Z]{1,3}\d+(?:\.\d+){0,2}$")
+UNMATCHED_GUESSES = {
+    "D2": "Renamed and moved to A6.6; the former D2 identifier likely disappeared.",
+    "D9": "Scoring was moved to its own section; its destination may use another ID or be a heading rather than a rule chunk.",
+    "EV5.8": "Successive updates may have merged or renumbered the rule, or the parser may capture only deeper subrule IDs.",
+    "IN1.2": "The clarification may have been folded into a neighboring introductory rule without a standalone IN1.2 ID.",
+    "S2.2": "The changelog explicitly says this redundant rule was removed.",
+    "S2.3": "The pitch video requirement was replaced; the replacement may have another rule ID.",
+    "S3.2": "The changelog explicitly says this redundant rule was removed.",
+    "S4.2": "EDR and DSS were replaced by TVSD; the replacement may use another ID.",
+    "T14.7": "The changelog explicitly says this redundant rule was removed.",
+    "T15.1": "The fitting allowance may have been merged into another rule or emitted only as a deeper subrule.",
+    "T9": "The rule was unified and mounting moved to T3.3; T9 may have been removed or split among destination rules.",
+}
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -95,6 +109,16 @@ def changed_rule_ids(
         "unmatched_changelog_rule_ids": len(unmatched),
         "match_rate": len(matched) / len(listed) if listed else 0.0,
         "unmatched_examples": unmatched[:20],
+        "unmatched_descriptions": {
+            rule_id: sorted(
+                {
+                    str(row.get("change", ""))
+                    for row in changelog
+                    if str(row.get("rule", "")).replace(" ", "").upper() == rule_id
+                }
+            )
+            for rule_id in unmatched
+        },
     }
 
 
@@ -114,6 +138,30 @@ def load_split_data(
     return chunks_by_version, temporal_ids, reliability
 
 
+def _normalized_rule_text(chunks: list[dict[str, Any]], rule_id: str) -> str:
+    rows = [chunk for chunk in chunks if str(chunk["rule_id"]) == rule_id]
+    rows.sort(key=lambda chunk: (int(chunk.get("page", 0)), str(chunk.get("chunk_id", ""))))
+    text = " ".join(str(row.get("text", "")) for row in rows)
+    return " ".join(unicodedata.normalize("NFKC", text).split())
+
+
+def temporal_rule_tags(
+    temporal_ids: set[str], prior_chunks: list[dict[str, Any]], current_chunks: list[dict[str, Any]]
+) -> dict[str, str]:
+    prior_ids = {str(row["rule_id"]) for row in prior_chunks}
+    tags = {}
+    for rule_id in temporal_ids:
+        if rule_id not in prior_ids:
+            tags[rule_id] = "new"
+        elif _normalized_rule_text(prior_chunks, rule_id) != _normalized_rule_text(
+            current_chunks, rule_id
+        ):
+            tags[rule_id] = "changed"
+        else:
+            tags[rule_id] = "unchanged_text"
+    return tags
+
+
 def build_split_report(
     chunks_by_version: dict[str, list[dict[str, Any]]],
     temporal_rule_ids: set[str],
@@ -124,6 +172,7 @@ def build_split_report(
     v2026 = chunks_by_version["2026_v1.1"]
     all_rule_ids = {str(chunk["rule_id"]) for corpus in (v2025, v2026) for chunk in corpus}
     assignments = build_rule_assignments(all_rule_ids)
+    temporal_tags = temporal_rule_tags(temporal_rule_ids, v2025, v2026)
     rules_by_partition: dict[str, set[str]] = {
         name: set()
         for name in ("train", "calibration", "test_iid", "shift_section", "shift_temporal")
@@ -145,6 +194,10 @@ def build_split_report(
         if rule_id in temporal_rule_ids:
             rules_by_partition["shift_temporal"].add(rule_id)
             chunks_by_partition["shift_temporal"] += 1
+    family_counts_by_partition = {
+        partition: Counter(rule_family(rule_id) for rule_id in rule_ids)
+        for partition, rule_ids in rules_by_partition.items()
+    }
 
     lines = [
         "# Synthetic QA split report",
@@ -188,6 +241,55 @@ def build_split_report(
     lines.extend(
         [
             "",
+            "## Family counts and concentration",
+            "",
+            "A family is the prefix and first two numeric levels of a rule ID. The largest-family flag is YES when one family exceeds 25% of that partition's rules.",
+            "",
+            "| Partition | Families | Largest family share | >25% flag |",
+            "|---|---:|---:|---|",
+        ]
+    )
+    for partition, family_counts in family_counts_by_partition.items():
+        denominator = len(rules_by_partition[partition])
+        largest = max(family_counts.values(), default=0)
+        share = largest / denominator if denominator else 0
+        lines.append(
+            f"| {partition} | {len(family_counts)} | {largest}/{denominator} ({share:.1%}) | {'YES' if share > 0.25 else 'no'} |"
+        )
+    lines.extend(
+        [
+            "",
+            "### Five largest families per partition",
+            "",
+            "| Partition | Family | Rule count | Partition share |",
+            "|---|---|---:|---:|",
+        ]
+    )
+    for partition, family_counts in family_counts_by_partition.items():
+        denominator = len(rules_by_partition[partition])
+        for family, count in sorted(family_counts.items(), key=lambda item: (-item[1], item[0]))[
+            :5
+        ]:
+            lines.append(f"| {partition} | {family} | {count} | {count / denominator:.1%} |")
+    lines.extend(
+        [
+            "",
+            "## Temporal rule tags",
+            "",
+            "Rule text is compared after Unicode NFKC normalization and whitespace collapsing across all chunks for that ID. `new` means the ID is absent from 2025; `changed` means it exists in 2025 with different normalized text. `unchanged_text` is an audit exception when a changelog-matched ID has identical extracted text.",
+            "",
+            "| Rule ID | Tag | 2025 ID present |",
+            "|---|---|---|",
+        ]
+    )
+    prior_rule_ids = {str(chunk["rule_id"]) for chunk in v2025}
+    for rule_id in sorted(temporal_rule_ids):
+        lines.append(
+            f"| {rule_id} | {temporal_tags[rule_id]} | {'yes' if rule_id in prior_rule_ids else 'no'} |"
+        )
+    lines.extend(
+        [
+            "",
             "## Temporal change matching",
             "",
             "A unique 2026 v1.1 changelog rule ID is considered temporal when that exact ID is present among current 2026 v1.1 chunks; no fuzzy matching is used.",
@@ -200,6 +302,23 @@ def build_split_report(
             f"- Matched IDs absent from 2025 v1.1: {reliability.get('new_vs_2025_ids', 0)} (new by exact ID).",
             f"- Matched IDs present in 2025 v1.1: {reliability.get('existing_vs_2025_ids', 0)} (changed by changelog).",
             f"- Unmatched examples: {', '.join(reliability['unmatched_examples']) or 'none'}.",
+            "",
+            "### Unmatched changelog IDs and likely explanations",
+            "",
+            "These are guesses based on the changelog description and exact-ID comparison; no fuzzy remapping is used.",
+            "",
+            "| Rule ID | Changelog description | Likely explanation |",
+            "|---|---|---|",
+        ]
+    )
+    for rule_id in reliability["unmatched_examples"]:
+        descriptions = "; ".join(reliability["unmatched_descriptions"].get(rule_id, []))
+        guess = UNMATCHED_GUESSES.get(
+            rule_id, "Likely renamed, removed, or emitted under a different ID."
+        )
+        lines.append(f"| {rule_id} | {descriptions} | {guess} |")
+    lines.extend(
+        [
             "",
         ]
     )
