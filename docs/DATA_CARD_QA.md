@@ -1,6 +1,6 @@
 # Synthetic QA data card
 
-Status: not generated; the five-chunk dry-run was attempted but this worktree process did not expose `LLM_API_KEY`. No provider response, measured cost, or rejection rate is available. Full generation remains gated on a successful dry-run and review.
+Status: not generated; the latest provider check found `LLM_API_KEY` but stopped because `LLM_MODEL` is unset. No generation response, measured cost, or rejection rate is available. Full generation remains gated on an explicitly configured model and successful five-chunk dry-run review.
 
 ## Provenance
 
@@ -9,9 +9,9 @@ Questions are intended to be generated from locally rebuilt rule chunks. Train, 
 ## Model, prompts, and generation date
 
 - Default provider: Gemini (`LLM_PROVIDER=gemini`).
-- Default model: `gemini-2.5-flash` (`LLM_MODEL` can override it).
+- Generator model is selected explicitly with `LLM_MODEL`; no hard-coded runtime model fallback is used. `.env.example` shows `gemini-3.5-flash-lite` as a starting example.
 - Validation uses `VALIDATOR_PROVIDER` and `VALIDATOR_MODEL` when configured. Otherwise it uses the generator model with separate validation prompts, and the CLI prints a warning.
-- Generation date: pending a dry-run with a configured environment key.
+- Generator and validator model names and the UTC run date are written automatically when generation or the five-chunk dry-run starts. Generation date is pending model configuration.
 - Prompt templates are stored in `qa/prompts/`, including batched validators that receive up to 10 candidates per request.
 - Successful provider responses are cached locally by model and prompt SHA-256; cache and usage logs are gitignored.
 - `--max-calls` caps uncached API attempts per run; `--daily-cap` (or `QA_DAILY_CALL_CAP`) persists a UTC-day limit so generation can resume after the daily counter resets.

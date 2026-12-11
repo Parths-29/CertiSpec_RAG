@@ -1517,6 +1517,16 @@ def main() -> None:
         print(f"Validator configured: {validator_provider}/{validator_model}")
     if args.dry_run:
         chunks = _load_prompts_and_chunks(SOURCE_VERSION, args.data_dir)
+        write_data_card(
+            provider=client.provider,
+            model=client.model,
+            generated_at=datetime.now(UTC).date().isoformat(),
+            stats={},
+            complete=False,
+            validator_provider=validator_client.provider,
+            validator_model=validator_client.model,
+            shared_validator_model=shared_validator_model,
+        )
         try:
             result = run_dry_run(client, chunks, validator_client=validator_client, dry_run=True)
         except DailyBudgetReached as error:
@@ -1633,6 +1643,16 @@ def main() -> None:
         return
 
     deduplicator = SemanticDeduplicator(args.near_duplicate_threshold)
+    write_data_card(
+        provider=client.provider,
+        model=client.model,
+        generated_at=datetime.now(UTC).date().isoformat(),
+        stats={},
+        complete=False,
+        validator_provider=validator_client.provider,
+        validator_model=validator_client.model,
+        shared_validator_model=shared_validator_model,
+    )
     try:
         result = run_generation(
             client,

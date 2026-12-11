@@ -22,7 +22,9 @@ from qa.llm import (
     LLMCallError,
     LLMResult,
     _permission_hint,
+    available_model_names,
     load_environment,
+    selected_model,
 )
 from qa.splits import family_partition, temporal_rule_tags
 
@@ -152,6 +154,36 @@ def test_model_unavailable_error_suggests_model_override_not_network_permission(
     assert "set LLM_MODEL" in _permission_hint(error)
     assert "gemini-3.5-flash-lite" in _permission_hint(error)
     assert "no network permission issue" in _permission_hint(error)
+
+
+def test_selected_model_requires_explicit_environment_value(monkeypatch) -> None:
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    with pytest.raises(ValueError, match="LLM_MODEL is required"):
+        selected_model("gemini")
+
+    monkeypatch.setenv("LLM_MODEL", "models/gemini-fixture")
+    assert selected_model("gemini") == "models/gemini-fixture"
+
+
+def test_model_listing_returns_text_model_names_only() -> None:
+    class GeminiModels:
+        def list(self):
+            return [
+                type(
+                    "Model",
+                    (),
+                    {"name": "models/text-model", "supported_actions": ["generateContent"]},
+                )(),
+                type(
+                    "Model",
+                    (),
+                    {"name": "models/embed-model", "supported_actions": ["embedContent"]},
+                )(),
+            ]
+
+    gemini = type("Adapter", (), {"client": type("Client", (), {"models": GeminiModels()})()})()
+
+    assert available_model_names("gemini", gemini) == ["models/text-model"]
 
 
 def test_public_release_record_has_only_allowed_fields() -> None:

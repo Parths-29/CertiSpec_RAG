@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
-from typing import Protocol
+from typing import Any, Protocol
 
 from dotenv import load_dotenv
 
@@ -28,9 +28,11 @@ load_environment()
 CACHE_DIR = ROOT / "data" / "qa" / "cache"
 USAGE_LOG = ROOT / "data" / "qa" / "usage.jsonl"
 DEFAULT_PROVIDER = "gemini"
-DEFAULT_MODELS = {"gemini": "gemini-2.5-flash", "openai": "gpt-4.1-mini"}
-# Gemini Developer API standard rates, USD per million text tokens.
-GEMINI_25_FLASH_RATES = (0.30, 2.50)
+# Gemini Developer API standard rates, USD per million text tokens, for listed models.
+GEMINI_TEXT_RATES = {
+    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+}
 
 
 class Adapter(Protocol):
@@ -160,7 +162,9 @@ class GeminiAdapter:
         prompt_tokens = int(getattr(usage, "prompt_token_count", 0) or 0)
         completion_tokens = int(getattr(usage, "candidates_token_count", 0) or 0)
         completion_tokens += int(getattr(usage, "thoughts_token_count", 0) or 0)
-        rates = GEMINI_25_FLASH_RATES if model.startswith("gemini-2.5-flash") else None
+        rates = next(
+            (rates for prefix, rates in GEMINI_TEXT_RATES.items() if model.startswith(prefix)), None
+        )
         cost = (
             (prompt_tokens * rates[0] + completion_tokens * rates[1]) / 1_000_000 if rates else None
         )
@@ -210,8 +214,14 @@ def selected_provider() -> str:
 
 
 def selected_model(provider: str | None = None) -> str:
-    provider = provider or selected_provider()
-    return os.environ.get("LLM_MODEL", DEFAULT_MODELS[provider]).strip()
+    if provider is not None and provider not in {"gemini", "openai"}:
+        raise ValueError("provider must be either 'gemini' or 'openai'.")
+    model = os.environ.get("LLM_MODEL", "").strip()
+    if not model:
+        raise ValueError(
+            "LLM_MODEL is required; set it in the process environment or repo-root .env."
+        )
+    return model
 
 
 def make_adapter(provider: str) -> Adapter:
@@ -219,6 +229,24 @@ def make_adapter(provider: str) -> Adapter:
         return GeminiAdapter()
     if provider == "openai":
         return OpenAIAdapter()
+    raise ValueError(f"Unsupported provider: {provider}")
+
+
+def available_model_names(provider: str, adapter: Any) -> list[str]:
+    """Return text-generation model names the configured key can list for this provider."""
+    if provider == "gemini":
+        names = []
+        for item in adapter.client.models.list():
+            supported = getattr(item, "supported_actions", None)
+            if supported and "generateContent" not in supported:
+                continue
+            name = getattr(item, "name", None)
+            if name:
+                names.append(str(name))
+        return sorted(set(names))
+    if provider == "openai":
+        models = adapter.client.models.list()
+        return sorted({str(item.id) for item in models.data if getattr(item, "id", None)})
     raise ValueError(f"Unsupported provider: {provider}")
 
 
@@ -359,6 +387,8 @@ def _permission_hint(error: Exception) -> str:
     text = f"{type(error).__name__}: {error}".lower()
     if "llm_api_key is not configured" in text:
         return "Permission needed: make LLM_API_KEY available to this worktree process or its ignored repo-root .env file."
+    if "llm_model is required" in text:
+        return "Action needed: set LLM_MODEL to an available text-generation model."
     if (
         "404" in text
         and "model" in text
@@ -380,11 +410,12 @@ def _permission_hint(error: Exception) -> str:
 def check_provider() -> int:
     present = bool(os.environ.get("LLM_API_KEY"))
     print(f"LLM_API_KEY present: {present}")
-    provider = selected_provider()
-    model = selected_model(provider)
-    client = CachedLLM(max_calls=1)
+    model = "(unset)"
     started = perf_counter()
     try:
+        provider = selected_provider()
+        model = selected_model(provider)
+        client = CachedLLM(provider=provider, model=model, max_calls=1)
         result = client.complete(
             "Reply with the single word OK",
             max_output_tokens=5,
@@ -414,10 +445,30 @@ def check_provider() -> int:
     return 0
 
 
+def list_models() -> int:
+    provider = selected_provider()
+    try:
+        adapter = make_adapter(provider)
+        for name in available_model_names(provider, adapter):
+            print(name)
+    except Exception as error:  # noqa: BLE001 - sanitized diagnostics go to stderr
+        if isinstance(error, LLMCallError):
+            error_type = error.original_type
+            message = redact_secrets(error.original_message)
+        else:
+            error_type = type(error).__name__
+            message = redact_secrets(str(error))
+        print(f"{error_type}: {message}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main() -> None:
     if sys.argv[1:] == ["--check"]:
         raise SystemExit(check_provider())
-    print("Usage: python -m qa.llm --check", file=sys.stderr)
+    if sys.argv[1:] == ["--list-models"]:
+        raise SystemExit(list_models())
+    print("Usage: python -m qa.llm --check | --list-models", file=sys.stderr)
     raise SystemExit(2)
 
 
