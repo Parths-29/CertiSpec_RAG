@@ -30,7 +30,7 @@ qa = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["api*", "eval*", "ingest*", "qa*", "retrieval*"]
+include = ["api*", "conformal*", "eval*", "ingest*", "qa*", "retrieval*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

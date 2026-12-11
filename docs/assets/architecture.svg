@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="390" viewBox="0 0 1400 390" role="img" aria-labelledby="title desc">
+  <title id="title">CertiSpec RAG architecture</title>
+  <desc id="desc">Local rule PDFs are ingested into rule-aware chunks, retrieved with BM25 and dense scores, filtered by split conformal prediction, verified claim by claim, and returned with citations or abstention.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#101b35"/><stop offset="1" stop-color="#17284a"/></linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#39d6bd"/><stop offset="1" stop-color="#83f2c4"/></linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#071020" flood-opacity=".35"/></filter>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#59ddc5"/></marker>
+    <style>
+      .h{font:700 25px 'Segoe UI',Arial,sans-serif;fill:#f7fbff}.p{font:500 15px 'Segoe UI',Arial,sans-serif;fill:#b8c8e4}.title{font:700 30px 'Segoe UI',Arial,sans-serif;fill:#f7fbff}.sub{font:500 16px 'Segoe UI',Arial,sans-serif;fill:#a9bbd9}.node{fill:#1d3155;stroke:#38547d;stroke-width:1.5}.arr{stroke:#59ddc5;stroke-width:3;fill:none;marker-end:url(#arrow)}.tag{font:700 12px 'Segoe UI',Arial,sans-serif;letter-spacing:1.4px;fill:#55ddc4}
+    </style>
+  </defs>
+  <rect width="1400" height="390" rx="24" fill="url(#bg)"/>
+  <circle cx="1310" cy="48" r="130" fill="#253a60" opacity=".28"/><circle cx="1290" cy="45" r="78" fill="#40d7bf" opacity=".08"/>
+  <text x="56" y="58" class="tag">RULE-GROUNDED • CALIBRATED • AUDITABLE</text>
+  <text x="56" y="100" class="title">From rulebook pages to supported answers</text>
+  <text x="56" y="129" class="sub">Every retained claim stays connected to the rule chunks that support it.</text>
+  <g filter="url(#shadow)">
+    <rect class="node" x="55" y="177" width="175" height="128" rx="16"/><rect x="55" y="177" width="175" height="5" rx="3" fill="url(#accent)"/>
+    <rect class="node" x="285" y="177" width="175" height="128" rx="16"/><rect x="285" y="177" width="175" height="5" rx="3" fill="url(#accent)"/>
+    <rect class="node" x="515" y="177" width="175" height="128" rx="16"/><rect x="515" y="177" width="175" height="5" rx="3" fill="url(#accent)"/>
+    <rect class="node" x="745" y="177" width="175" height="128" rx="16"/><rect x="745" y="177" width="175" height="5" rx="3" fill="url(#accent)"/>
+    <rect class="node" x="975" y="177" width="175" height="128" rx="16"/><rect x="975" y="177" width="175" height="5" rx="3" fill="url(#accent)"/>
+    <rect x="1205" y="177" width="145" height="128" rx="16" fill="#183f4d" stroke="#3b9e8e" stroke-width="1.5"/><rect x="1205" y="177" width="145" height="5" rx="3" fill="url(#accent)"/>
+  </g>
+  <path class="arr" d="M235 241 H277"/><path class="arr" d="M465 241 H507"/><path class="arr" d="M695 241 H737"/><path class="arr" d="M925 241 H967"/><path class="arr" d="M1155 241 H1197"/>
+  <text x="75" y="222" class="h">Ingest</text><text x="75" y="252" class="p">PDFPlumber</text><text x="75" y="275" class="p">Rule-aware chunks</text>
+  <text x="305" y="222" class="h">Retrieve</text><text x="305" y="252" class="p">BM25 + dense</text><text x="305" y="275" class="p">RRF fusion</text>
+  <text x="535" y="222" class="h">Calibrate</text><text x="535" y="252" class="p">Split conformal</text><text x="535" y="275" class="p">Score threshold</text>
+  <text x="765" y="222" class="h">Filter</text><text x="765" y="252" class="p">Keep supported</text><text x="765" y="275" class="p">Context chunks</text>
+  <text x="995" y="222" class="h">Verify</text><text x="995" y="252" class="p">Claim by claim</text><text x="995" y="275" class="p">Citations + checks</text>
+  <text x="1221" y="222" class="h">Respond</text><text x="1221" y="252" class="p">Answer with</text><text x="1221" y="275" class="p">citations / abstain</text>
+  <text x="56" y="350" class="sub">Conformal filtering is a pure module. It makes no LLM calls.</text>
+</svg>
