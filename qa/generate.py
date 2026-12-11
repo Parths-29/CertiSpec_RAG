@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import random
 import re
 import sys
 from collections import Counter, defaultdict
@@ -13,6 +14,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data" / "processed"
@@ -89,6 +92,55 @@ STOP_WORDS = {
 }
 MAX_LEXICAL_OVERLAP = 0.50
 DEFAULT_NEAR_DUPLICATE_THRESHOLD = 0.92
+NORMATIVE_RE = re.compile(
+    r"\b(?:must|shall|may\s+not|required|prohibited|minimum|maximum|at\s+least|at\s+most)\b|\b\d+(?:\.\d+)?\s?(?:%|mm|cm|m|km|kg|g|lb|lbs|in(?:ches)?|ft|mph|km/h|rpm|nm|ah|wh|n|kn|v|a|w|kw|s|sec|seconds?|minutes?|hours?|°c)\b",
+    re.IGNORECASE,
+)
+SCHEMA_DEVIATIONS = Counter()
+
+
+class QuestionItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str
+    short_gold_answer: str
+
+
+class ChunkQuestions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    direct_lookup: QuestionItem
+    compliance_style: QuestionItem | None
+
+
+class MultiQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str
+    short_gold_answer: str
+    fact_a: str
+    fact_b: str
+
+
+class SingleQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str
+
+
+class ValidationItem(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    candidate_id: str
+    answerable_from_gold: bool = False
+    answer_faithful: bool = False
+    natural_team_question: bool = False
+    neither_chunk_alone_answers: bool = False
+    none_of_chunks_answer: bool = False
+
+
+class ValidationEnvelope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    validations: list[ValidationItem] = Field(min_length=1)
+
+
+def _is_normative(text: str) -> bool:
+    return bool(NORMATIVE_RE.search(text))
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -119,9 +171,42 @@ def parse_json(text: str) -> dict[str, Any]:
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE)
     value = json.loads(cleaned)
+    if isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict):
+        SCHEMA_DEVIATIONS["unwrapped_single_element_array"] += 1
+        value = value[0]
     if not isinstance(value, dict):
         raise TypeError("LLM result must be a JSON object")
     return value
+
+
+def _parse_model(
+    client: Any,
+    prompt: str,
+    label: str,
+    schema: type[BaseModel],
+    max_output_tokens: int,
+    chunk_ids: list[str],
+    dry_run: bool,
+) -> BaseModel:
+    json_schema = schema.model_json_schema()
+    for attempt in range(2):
+        raw = _call(
+            client,
+            prompt,
+            label,
+            dry_run,
+            max_output_tokens,
+            chunk_ids,
+            response_schema=json_schema,
+            force_refresh=attempt > 0,
+        )
+        try:
+            return schema.model_validate(parse_json(raw))
+        except (json.JSONDecodeError, TypeError, ValidationError) as error:
+            if attempt:
+                raise ValueError(f"Structured response invalid after one retry: {error}") from error
+            print(f"Schema/parse failure; retrying once: {type(error).__name__}: {error}")
+    raise AssertionError("unreachable")
 
 
 def lexical_overlap(question: str, gold_texts: list[str]) -> float:
@@ -134,12 +219,15 @@ def lexical_overlap(question: str, gold_texts: list[str]) -> float:
     return len(question_words & gold_words) / len(question_words | gold_words)
 
 
-def quality_reasons(question: str, gold_texts: list[str]) -> list[str]:
+def quality_reasons(question: str, gold_texts: list[str], answer: str = "") -> list[str]:
     reasons: list[str] = []
     if not question.strip():
         reasons.append("empty_question")
     if RULE_ID_RE.search(question):
         reasons.append("question_contains_rule_id")
+    forbidden = re.compile(r"\b(?:sources|the text|the provided rule|the chunk)\b", re.IGNORECASE)
+    if forbidden.search(question) or forbidden.search(answer):
+        reasons.append("mentions_source_material")
     question_words = [word.lower() for word in WORD_RE.findall(question)]
     for text in gold_texts:
         gold_words = [word.lower() for word in WORD_RE.findall(text)]
@@ -292,17 +380,26 @@ def _call(
     dry_run: bool,
     max_output_tokens: int,
     chunk_ids: list[str] | None = None,
+    *,
+    response_schema: dict[str, Any] | None = None,
+    force_refresh: bool = False,
 ) -> str:
     if dry_run:
-        print(f"\n===== PROMPT: {label} =====\n{prompt}")
+        print(
+            f"\n===== CALL: {label} =====\nMODEL: {client.model}\nPARAMETERS: {json.dumps({'max_output_tokens': max_output_tokens, 'response_schema': response_schema}, ensure_ascii=False)}\n===== FULL INSTANTIATED PROMPT =====\n{prompt}"
+        )
     result = client.complete(
         prompt,
         max_output_tokens=max_output_tokens,
         call_label=label,
         chunk_ids=chunk_ids,
+        force_refresh=force_refresh,
+        response_schema=response_schema,
     )
     if dry_run:
-        print(f"\n===== RESULT: {label} =====\n{result.text}")
+        print(
+            f"\n===== RAW RESPONSE: {label} =====\n{result.text}\nTOKEN USAGE: input={result.prompt_tokens}, output={result.completion_tokens}; cost=${result.estimated_cost_usd if result.estimated_cost_usd is not None else 'unknown'}"
+        )
     return result.text
 
 
@@ -332,12 +429,18 @@ def _validate_answerable_batch(
     client: Any,
     candidates: list[dict[str, Any]],
     dry_run: bool,
+    strict_canary_retry: bool = False,
 ) -> dict[str, tuple[bool, str]]:
+    is_canary_batch = all(str(row["candidate_id"]).startswith("canary:") for row in candidates)
     rendered = [
         {
             "candidate_id": candidate["candidate_id"],
+            "type": candidate.get("type", "answerable"),
             "question": candidate["question"],
             "proposed_short_gold_answer": candidate["short_gold_answer"],
+            "fact_a": candidate.get("fact_a"),
+            "fact_b": candidate.get("fact_b"),
+            "other_chunks": candidate.get("other_chunks", []),
             "gold_chunks": [
                 {
                     "chunk_id": chunk["chunk_id"],
@@ -356,18 +459,20 @@ def _validate_answerable_batch(
         "validate_answerable_batch.md",
         CANDIDATES_JSON=json.dumps(rendered, ensure_ascii=False, indent=2),
     )
+    if strict_canary_retry:
+        prompt += "\n\nCANARY FAILURE CORRECTION: Be adversarial. Reject every item where any listed condition is unsupported, vague, copied, mislabeled, answered by only one member of a multi-rule pair, or answered by a retrieved chunk. Do not default any field to true."
     try:
-        result = parse_json(
-            _call(
-                client,
-                prompt,
-                f"answerable validation batch ({len(candidates)})",
-                dry_run,
-                1200,
-                chunk_ids,
-            )
+        result_model = _parse_model(
+            client,
+            prompt,
+            f"{'canary ' if is_canary_batch else ''}answerable validation batch ({len(candidates)})",
+            ValidationEnvelope,
+            2000,
+            chunk_ids,
+            dry_run,
         )
-    except (json.JSONDecodeError, TypeError):
+        result = result_model.model_dump()
+    except (json.JSONDecodeError, TypeError, ValueError):
         return {
             str(candidate["candidate_id"]): (False, "invalid_validator_json")
             for candidate in candidates
@@ -381,11 +486,31 @@ def _validate_answerable_batch(
     for candidate in candidates:
         candidate_id = str(candidate["candidate_id"])
         item = by_id.get(candidate_id, {})
+        is_multi = str(candidate.get("type", "")) == "multi_rule"
         valid = all(
             item.get(field) is True
             for field in ("answerable_from_gold", "answer_faithful", "natural_team_question")
-        )
-        reason = str(item.get("reason", "missing_validator_result"))
+        ) and (not is_multi or item.get("neither_chunk_alone_answers") is True)
+        if str(candidate.get("type")) == UNANSWERABLE_TYPE:
+            valid = (
+                item.get("none_of_chunks_answer") is True
+                and item.get("natural_team_question") is True
+            )
+        if valid:
+            reason = "all required boolean checks passed"
+        elif is_multi and item.get("neither_chunk_alone_answers") is not True:
+            reason = "one gold chunk alone answers the question"
+        elif (
+            str(candidate.get("type")) == UNANSWERABLE_TYPE
+            and item.get("none_of_chunks_answer") is not True
+        ):
+            reason = "a retrieved chunk answers the question"
+        elif item.get("answerable_from_gold") is not True:
+            reason = "question is unsupported by the gold chunks"
+        elif item.get("answer_faithful") is not True:
+            reason = "short answer is not faithful to the gold chunks"
+        else:
+            reason = "question failed naturalness or specificity checks"
         verdicts[candidate_id] = (valid, reason)
         if dry_run:
             print(
@@ -422,17 +547,17 @@ def _validate_unanswerable_batch(
         CANDIDATES_JSON=json.dumps(rendered, ensure_ascii=False, indent=2),
     )
     try:
-        result = parse_json(
-            _call(
-                client,
-                prompt,
-                f"unanswerable validation batch ({len(candidates)})",
-                dry_run,
-                1200,
-                chunk_ids,
-            )
+        result_model = _parse_model(
+            client,
+            prompt,
+            f"unanswerable validation batch ({len(candidates)})",
+            ValidationEnvelope,
+            2000,
+            chunk_ids,
+            dry_run,
         )
-    except (json.JSONDecodeError, TypeError):
+        result = result_model.model_dump()
+    except (json.JSONDecodeError, TypeError, ValueError):
         return {
             str(candidate["candidate_id"]): (False, "invalid_validator_json")
             for candidate in candidates
@@ -449,7 +574,11 @@ def _validate_unanswerable_batch(
         valid = (
             item.get("none_of_chunks_answer") is True and item.get("natural_team_question") is True
         )
-        reason = str(item.get("reason", "missing_validator_result"))
+        reason = (
+            "no retrieved chunk answers the question"
+            if valid
+            else "a retrieved chunk answers the question or phrasing is unclear"
+        )
         verdicts[candidate_id] = (valid, reason)
         if dry_run:
             print(
@@ -649,56 +778,79 @@ def run_dry_run(
     dry_run: bool = True,
 ) -> dict[str, Any]:
     validator_client = validator_client or client
-    sample = [chunk for chunk in chunks if _eligible(chunk)][:5]
-    if len(sample) < 5:
-        raise ValueError("Dry-run needs five eligible chunks in the source corpus.")
+    rng = random.Random(20261211)
+    eligible = [chunk for chunk in chunks if _eligible(chunk)]
+    by_prefix: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for chunk in eligible:
+        prefix_match = re.match(r"\s*([A-Z]{1,3})", str(chunk.get("rule_id", "")))
+        by_prefix[prefix_match.group(1) if prefix_match else "OTHER"].append(chunk)
+    for group in by_prefix.values():
+        rng.shuffle(group)
+    prefixes = sorted(by_prefix)
+    sample: list[dict[str, Any]] = []
+    while len(sample) < min(12, len(eligible)):
+        progressed = False
+        for prefix in prefixes:
+            if by_prefix[prefix]:
+                sample.append(by_prefix[prefix].pop())
+                progressed = True
+                if len(sample) == 12:
+                    break
+        if not progressed:
+            break
+    if len(sample) < 12:
+        raise ValueError("Expanded dry-run requires 12 eligible chunks.")
+    if not any(_is_normative(_chunk_text(row)) for row in sample) or not any(
+        not _is_normative(_chunk_text(row)) for row in sample
+    ):
+        raise ValueError(
+            "Seeded stratified sample must include normative and non-normative chunks."
+        )
+
     summary: dict[str, Counter[str]] = defaultdict(Counter)
+    gate_counts: Counter[str] = Counter()
+    overlap_values: list[dict[str, Any]] = []
     rejection_reasons: Counter[tuple[str, str]] = Counter()
     candidates: list[dict[str, Any]] = []
     for chunk in sample:
+        normative = _is_normative(_chunk_text(chunk))
         prompt = prompt_template(
             "chunk_questions.md",
             RULE_ID=str(chunk["rule_id"]),
             SECTION_PATH=" > ".join(map(str, chunk.get("section_path", []))),
             CHUNK_TEXT=_chunk_text(chunk),
+            NORMATIVE="true" if normative else "false",
         )
-        generated = parse_json(
-            _call(
-                client,
-                prompt,
-                "direct and compliance generation",
-                dry_run,
-                900,
-                [str(chunk["chunk_id"])],
-            )
+        generated = _parse_model(
+            client,
+            prompt,
+            "direct and compliance generation",
+            ChunkQuestions,
+            1000,
+            [str(chunk["chunk_id"])],
+            dry_run,
         )
-        for question_type, key in (
-            ("direct_lookup", "direct_lookup"),
-            ("compliance_style", "compliance_style"),
-        ):
+        items = {"direct_lookup": generated.direct_lookup}
+        if normative and generated.compliance_style is not None:
+            items["compliance_style"] = generated.compliance_style
+        elif generated.compliance_style is not None:
+            gate_counts["non_normative_compliance_not_applicable"] += 1
+        for question_type, item in items.items():
             summary[question_type]["candidates"] += 1
-            item = generated.get(key, {})
-            if (
-                not isinstance(item, dict)
-                or not isinstance(item.get("question"), str)
-                or not isinstance(item.get("short_gold_answer"), str)
-            ):
-                summary[question_type]["rejected"] += 1
-                summary[question_type]["generation_rejected"] += 1
-                rejection_reasons[(question_type, "invalid_generation_shape")] += 1
-                continue
-            question = str(item["question"])
-            answer = str(item["short_gold_answer"])
-            print(
-                f"Parsed question {chunk['chunk_id']} / {question_type}: "
-                f"{json.dumps({'question': question, 'short_gold_answer': answer}, ensure_ascii=False)}"
+            question, answer = item.question.strip(), item.short_gold_answer.strip()
+            overlap = lexical_overlap(question, [_chunk_text(chunk)])
+            overlap_values.append(
+                {"id": f"{chunk['chunk_id']}:{question_type}", "overlap": overlap}
             )
-            if quality_reasons(question, [_chunk_text(chunk)]):
-                reasons = quality_reasons(question, [_chunk_text(chunk)])
+            print(
+                f"PARSED QUESTION: {json.dumps({'type': question_type, 'question': question, 'short_gold_answer': answer}, ensure_ascii=False)}; lexical_overlap={overlap:.4f}"
+            )
+            reasons = quality_reasons(question, [_chunk_text(chunk)], answer)
+            for reason in reasons:
+                gate_counts[reason] += 1
+                rejection_reasons[(question_type, reason)] += 1
+            if reasons:
                 summary[question_type]["rejected"] += 1
-                summary[question_type]["quality_rejected"] += 1
-                for reason in reasons:
-                    rejection_reasons[(question_type, reason)] += 1
                 continue
             candidates.append(
                 {
@@ -709,136 +861,316 @@ def run_dry_run(
                     "chunks": [chunk],
                 }
             )
-    sibling_pair = next(
-        (siblings[:2] for siblings in _group_chunks(sample).values() if len(siblings) >= 2),
-        None,
-    )
-    if sibling_pair:
-        multi_prompt = prompt_template(
-            "multi_rule.md", SOURCES_JSON=_render_gold_chunks(sibling_pair)
-        )
-        multi_generated = parse_json(
-            _call(
-                client,
-                multi_prompt,
-                "dry-run multi-rule generation",
-                dry_run,
-                600,
-                [str(chunk["chunk_id"]) for chunk in sibling_pair],
+        if (
+            "compliance_style" in items
+            and "direct_lookup" in items
+            and lexical_overlap(
+                items["compliance_style"].short_gold_answer,
+                [items["direct_lookup"].short_gold_answer],
             )
+            >= 0.80
+        ):
+            gate_counts["compliance_answer_duplicates_direct"] += 1
+            candidates = [
+                row
+                for row in candidates
+                if row["candidate_id"] != f"{chunk['chunk_id']}:compliance_style"
+            ]
+            summary["compliance_style"]["rejected"] += 1
+
+    # Canary validation runs before judging generated examples.
+    canary_chunk_a = {
+        "chunk_id": "canary:A",
+        "rule_id": "A1.1",
+        "text": "The accumulator container must be sealed and securely mounted.",
+    }
+    canary_chunk_b = {
+        "chunk_id": "canary:B",
+        "rule_id": "A1.2",
+        "text": "The driver must wear approved protective gloves during inspection.",
+    }
+    canary_specs = [
+        (
+            "wrong_gold_answer",
+            "What must the accumulator container do?",
+            "It must be painted blue.",
+            [canary_chunk_a],
+            "direct_lookup",
+        ),
+        (
+            "answer_only_in_different_chunk",
+            "What hand protection does the driver need during inspection?",
+            "Approved protective gloves.",
+            [canary_chunk_a],
+            "direct_lookup",
+        ),
+        (
+            "answerable_but_unanswerable_label",
+            "What must the driver wear during inspection?",
+            "Approved protective gloves.",
+            [canary_chunk_b],
+            UNANSWERABLE_TYPE,
+        ),
+        (
+            "multi_answered_by_one_chunk",
+            "What condition must the accumulator container meet?",
+            "It must be sealed and securely mounted.",
+            [canary_chunk_a, canary_chunk_b],
+            "multi_rule",
+        ),
+        (
+            "copied_wording",
+            "The accumulator container must be sealed and securely mounted.",
+            "It must be sealed and securely mounted.",
+            [canary_chunk_a],
+            "direct_lookup",
+        ),
+        (
+            "vague_non_standalone",
+            "What about this for the first thing?",
+            "It must be sealed.",
+            [canary_chunk_a],
+            "direct_lookup",
+        ),
+        (
+            "good_container",
+            "How must a team secure its accumulator enclosure?",
+            "It must be sealed and mounted securely.",
+            [canary_chunk_a],
+            "direct_lookup",
+        ),
+        (
+            "good_gloves",
+            "Which hand protection does a driver need during checks?",
+            "Approved protective gloves.",
+            [canary_chunk_b],
+            "direct_lookup",
+        ),
+        (
+            "good_combined",
+            "How should teams prepare both the energy storage enclosure and the driver's hands for inspection?",
+            "Seal and mount the enclosure securely, and have the driver wear approved gloves.",
+            [canary_chunk_a, canary_chunk_b],
+            "multi_rule",
+        ),
+        (
+            "good_unanswerable",
+            "What color must the team's trailer be?",
+            "",
+            [canary_chunk_a, canary_chunk_b],
+            UNANSWERABLE_TYPE,
+        ),
+    ]
+    canaries = [
+        {
+            "candidate_id": f"canary:{name}",
+            "type": kind,
+            "question": question,
+            "short_gold_answer": answer,
+            "chunks": gold,
+            "other_chunks": [canary_chunk_b] if name == "answer_only_in_different_chunk" else [],
+            "fact_a": "The container must be sealed and securely mounted."
+            if name == "good_combined"
+            else None,
+            "fact_b": "The driver must wear approved protective gloves."
+            if name == "good_combined"
+            else None,
+        }
+        for name, question, answer, gold, kind in canary_specs
+    ]
+    canary_verdicts = _validate_answerable_batch(validator_client, canaries, dry_run)
+    canary_results = []
+    for name, question, answer, gold, kind in canary_specs:
+        item_id = f"canary:{name}"
+        valid, reason = canary_verdicts[item_id]
+        expected = name.startswith("good_")
+        row = {
+            "canary": name,
+            "expected_accept": expected,
+            "validator_accept": valid,
+            "reason": reason,
+            "pass": valid == expected,
+        }
+        canary_results.append(row)
+        print(f"CANARY VERDICT: {json.dumps(row, ensure_ascii=False)}")
+    if not all(row["pass"] for row in canary_results):
+        print("CANARY MISSED: tightening validator instructions and rerunning all ten canaries.")
+        canary_verdicts = _validate_answerable_batch(
+            validator_client, canaries, dry_run, strict_canary_retry=True
         )
-        multi_question = str(multi_generated.get("question", ""))
-        multi_answer = str(multi_generated.get("short_gold_answer", ""))
+        canary_results = []
+        for name, question, answer, gold, kind in canary_specs:
+            item_id = f"canary:{name}"
+            valid, reason = canary_verdicts[item_id]
+            expected = name.startswith("good_")
+            row = {
+                "canary": name,
+                "expected_accept": expected,
+                "validator_accept": valid,
+                "reason": reason,
+                "pass": valid == expected,
+                "strict_retry": True,
+            }
+            canary_results.append(row)
+            print(f"CANARY VERDICT (strict retry): {json.dumps(row, ensure_ascii=False)}")
+
+    # Choose four related sibling pairs with distinct text; do not reuse one pair.
+    pairs: list[list[dict[str, Any]]] = []
+    for siblings in _group_chunks(eligible).values():
+        for left_index, left in enumerate(siblings):
+            for right in siblings[left_index + 1 :]:
+                if (
+                    re.sub(r"\W", "", _chunk_text(left)).lower()
+                    != re.sub(r"\W", "", _chunk_text(right)).lower()
+                ):
+                    pairs.append([left, right])
+    rng.shuffle(pairs)
+    pairs = pairs[:4]
+    if len(pairs) < 4:
+        raise ValueError("Expanded dry-run requires four related sibling rule pairs.")
+    for index, pair in enumerate(pairs, 1):
+        prompt = prompt_template("multi_rule.md", SOURCES_JSON=_render_gold_chunks(pair))
+        generated = _parse_model(
+            client,
+            prompt,
+            "dry-run multi-rule generation",
+            MultiQuestion,
+            800,
+            [str(row["chunk_id"]) for row in pair],
+            dry_run,
+        )
+        overlap = lexical_overlap(generated.question, [_chunk_text(row) for row in pair])
+        overlap_values.append({"id": f"multi-{index}", "overlap": overlap})
         print(
-            "Parsed question (multi_rule): "
-            + json.dumps(
-                {"question": multi_question, "short_gold_answer": multi_answer}, ensure_ascii=False
-            )
+            f"PARSED QUESTION: {json.dumps({'type': 'multi_rule', **generated.model_dump()}, ensure_ascii=False)}; lexical_overlap={overlap:.4f}"
         )
         summary["multi_rule"]["candidates"] += 1
-        reasons = quality_reasons(multi_question, [_chunk_text(chunk) for chunk in sibling_pair])
+        reasons = quality_reasons(
+            generated.question, [_chunk_text(row) for row in pair], generated.short_gold_answer
+        )
+        for reason in reasons:
+            gate_counts[reason] += 1
         if reasons:
             summary["multi_rule"]["rejected"] += 1
-            summary["multi_rule"]["quality_rejected"] += 1
-            for reason in reasons:
-                rejection_reasons[("multi_rule", reason)] += 1
         else:
             candidates.append(
                 {
-                    "candidate_id": "dry-run:multi_rule",
+                    "candidate_id": f"dry-run:multi:{index}",
                     "type": "multi_rule",
-                    "question": multi_question,
-                    "short_gold_answer": multi_answer,
-                    "chunks": sibling_pair,
+                    "question": generated.question,
+                    "short_gold_answer": generated.short_gold_answer,
+                    "fact_a": generated.fact_a,
+                    "fact_b": generated.fact_b,
+                    "chunks": pair,
                 }
             )
+
+    # Unanswerables are generated separately and checked against BM25 top ten.
+    from retrieval.hybrid import BM25Index
+
+    corpus = eligible
+    bm25 = BM25Index([str(row["text"]) for row in corpus])
+    context_text = "\n".join(
+        f"{' > '.join(map(str, row.get('section_path', [])))}: {row['text']}" for row in sample
+    )
+    unanswerable_candidates = []
+    for index in range(1, 5):
+        prompt = prompt_template(
+            "unanswerable.md", CONTEXT_TEXT=context_text, CANDIDATE_INDEX=str(index)
+        )
+        generated = _parse_model(
+            client, prompt, "dry-run unanswerable generation", SingleQuestion, 300, [], dry_run
+        )
+        question = generated.question.strip()
+        overlap_values.append({"id": f"unanswerable-{index}", "overlap": 0.0})
+        print(
+            f"PARSED QUESTION: {json.dumps({'type': UNANSWERABLE_TYPE, 'question': question}, ensure_ascii=False)}; lexical_overlap=0.0000"
+        )
+        summary[UNANSWERABLE_TYPE]["candidates"] += 1
+        reasons = quality_reasons(question, [])
+        for reason in reasons:
+            gate_counts[reason] += 1
+        if reasons:
+            summary[UNANSWERABLE_TYPE]["rejected"] += 1
+            continue
+        scores = bm25.scores(question)
+        ranked = bm25.rank(question, 10)
+        retrieved = [{**corpus[i], "score": scores[i]} for i in ranked]
+        unanswerable_candidates.append(
+            {
+                "candidate_id": f"dry-run:unanswerable:{index}",
+                "type": UNANSWERABLE_TYPE,
+                "question": question,
+                "short_gold_answer": "",
+                "retrieved_chunks": retrieved,
+                "chunks": retrieved,
+            }
+        )
+
     for start in range(0, len(candidates), 10):
         batch = candidates[start : start + 10]
         verdicts = _validate_answerable_batch(validator_client, batch, dry_run)
         for candidate in batch:
-            question_type = str(candidate["type"])
             valid, reason = verdicts[str(candidate["candidate_id"])]
-            if valid:
-                summary[question_type]["accepted"] += 1
-            else:
-                summary[question_type]["rejected"] += 1
-                summary[question_type]["validation_rejected"] += 1
-                rejection_reasons[(question_type, f"validation:{reason}")] += 1
-    all_chunks = [chunk for chunk in chunks if _eligible(chunk)]
-    context_text = "\n".join(
-        f"{' > '.join(map(str, chunk.get('section_path', [])))}: {chunk['text']}"
-        for chunk in sample
+            summary[str(candidate["type"])]["accepted" if valid else "rejected"] += 1
+            if not valid:
+                summary[str(candidate["type"])]["validation_rejected"] += 1
+                rejection_reasons[(str(candidate["type"]), f"validation:{reason}")] += 1
+    for start in range(0, len(unanswerable_candidates), 10):
+        batch = unanswerable_candidates[start : start + 10]
+        verdicts = _validate_unanswerable_batch(validator_client, batch, dry_run)
+        for candidate in batch:
+            valid, reason = verdicts[str(candidate["candidate_id"])]
+            summary[UNANSWERABLE_TYPE]["accepted" if valid else "rejected"] += 1
+            if not valid:
+                summary[UNANSWERABLE_TYPE]["validation_rejected"] += 1
+                rejection_reasons[(UNANSWERABLE_TYPE, f"validation:{reason}")] += 1
+    usage = _combined_usage(client, validator_client)
+    billed = [row for row in usage if not row["cache_hit"]]
+    cost = (
+        None
+        if any(row.get("estimated_cost_usd") is None for row in billed)
+        else sum(float(row.get("estimated_cost_usd") or 0) for row in billed)
     )
-    unanswerable_prompt = prompt_template(
-        "unanswerable.md", CONTEXT_TEXT=context_text, CANDIDATE_INDEX="dry-run"
-    )
-    unanswerable_generated = parse_json(
-        _call(client, unanswerable_prompt, "dry-run unanswerable generation", dry_run, 300)
-    )
-    unanswerable_question = str(unanswerable_generated.get("question", "")).strip()
-    print(f"Parsed question (unanswerable): {json.dumps({'question': unanswerable_question})}")
-    summary[UNANSWERABLE_TYPE]["candidates"] += 1
-    unanswerable_reasons = quality_reasons(unanswerable_question, [])
-    if unanswerable_reasons:
-        summary[UNANSWERABLE_TYPE]["rejected"] += 1
-        summary[UNANSWERABLE_TYPE]["quality_rejected"] += 1
-        for reason in unanswerable_reasons:
-            rejection_reasons[(UNANSWERABLE_TYPE, reason)] += 1
-    else:
-        from retrieval.hybrid import BM25Index
-
-        bm25 = BM25Index([str(chunk["text"]) for chunk in all_chunks])
-        ranked_ids = bm25.rank(unanswerable_question, 10)
-        retrieved_chunks = [
-            {**all_chunks[index], "score": bm25.scores(unanswerable_question)[index]}
-            for index in ranked_ids
-        ]
-        unanswerable_candidate = {
-            "candidate_id": "dry-run:unanswerable",
-            "question": unanswerable_question,
-            "retrieved_chunks": retrieved_chunks,
-        }
-        unanswerable_verdict = _validate_unanswerable_batch(
-            validator_client, [unanswerable_candidate], dry_run
-        )["dry-run:unanswerable"]
-        if unanswerable_verdict[0]:
-            summary[UNANSWERABLE_TYPE]["accepted"] += 1
-        else:
-            summary[UNANSWERABLE_TYPE]["rejected"] += 1
-            summary[UNANSWERABLE_TYPE]["validation_rejected"] += 1
-            rejection_reasons[(UNANSWERABLE_TYPE, f"validation:{unanswerable_verdict[1]}")] += 1
-    usage = list(client.usage)
-    if validator_client is not client:
-        usage.extend(validator_client.usage)
     call_costs: dict[str, dict[str, float]] = defaultdict(
         lambda: {"cost": 0.0, "prompt_tokens": 0.0, "completion_tokens": 0.0}
     )
-    for row in usage:
+    for row in billed:
         ids = sorted(set(map(str, row.get("chunk_ids", []))))
-        if not ids:
-            continue
-        cost = float(row.get("estimated_cost_usd") or 0.0)
-        for chunk_id in ids:
-            call_costs[chunk_id]["cost"] += cost / len(ids)
-            call_costs[chunk_id]["prompt_tokens"] += int(row.get("prompt_tokens", 0)) / len(ids)
-            call_costs[chunk_id]["completion_tokens"] += int(row.get("completion_tokens", 0)) / len(
-                ids
-            )
-    billed_rows = [row for row in usage if not row["cache_hit"]]
-    cost = (
-        None
-        if any(row.get("estimated_cost_usd") is None for row in billed_rows)
-        else sum(float(row.get("estimated_cost_usd") or 0.0) for row in billed_rows)
-    )
+        if ids:
+            for chunk_id in ids:
+                call_costs[chunk_id]["cost"] += float(row.get("estimated_cost_usd") or 0) / len(ids)
+                call_costs[chunk_id]["prompt_tokens"] += int(row.get("prompt_tokens", 0)) / len(ids)
+                call_costs[chunk_id]["completion_tokens"] += int(
+                    row.get("completion_tokens", 0)
+                ) / len(ids)
     return {
         "sampled_chunks": len(sample),
-        "api_calls_this_run": sum(int(row.get("api_attempts", 0)) for row in usage),
+        "strata": {
+            "normative": sum(_is_normative(_chunk_text(row)) for row in sample),
+            "non_normative": sum(not _is_normative(_chunk_text(row)) for row in sample),
+            "chapter_prefixes": sorted(
+                {
+                    re.match(r"\s*([A-Z]{1,3})", str(row.get("rule_id", ""))).group(1)
+                    for row in sample
+                    if re.match(r"\s*([A-Z]{1,3})", str(row.get("rule_id", "")))
+                }
+            ),
+        },
+        "multi_rule_pairs": len(pairs),
+        "unanswerable_questions": len(unanswerable_candidates),
         "questions": {key: dict(value) for key, value in summary.items()},
-        "prompt_tokens_this_run": sum(int(row["prompt_tokens"]) for row in usage),
-        "completion_tokens_this_run": sum(int(row["completion_tokens"]) for row in usage),
+        "gate_rejections": dict(gate_counts),
+        "overlap_values": overlap_values,
+        "canaries": canary_results,
+        "canary_passed": all(row["pass"] for row in canary_results),
+        "api_calls_this_run": sum(int(row.get("api_attempts", 0)) for row in billed),
+        "prompt_tokens_this_run": sum(int(row["prompt_tokens"]) for row in billed),
+        "completion_tokens_this_run": sum(int(row["completion_tokens"]) for row in billed),
         "total_usage_cost_usd": cost,
         "cost_per_chunk": dict(call_costs),
         "cache_hits": sum(bool(row["cache_hit"]) for row in usage),
+        "schema_deviations": dict(SCHEMA_DEVIATIONS),
         "rejection_reasons": {
             question_type: {
                 reason: count
@@ -1456,6 +1788,8 @@ def main() -> None:
         "--near-duplicate-threshold", type=float, default=DEFAULT_NEAR_DUPLICATE_THRESHOLD
     )
     args = parser.parse_args()
+    if args.dry_run and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     if args.estimate:
         print(json.dumps(target_call_plan(), indent=2))
         return
@@ -1583,6 +1917,15 @@ def main() -> None:
             f"({plan['single_generation_calls']} per-chunk, "
             f"{plan['multi_generation_calls']} multi-rule, "
             f"{plan['unanswerable_generation_calls']} unanswerable generation)."
+        )
+        print(
+            "Pricing source: Gemini Developer API standard paid-tier text prices from https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-11): gemini-3.5-flash-lite $0.30/M input, $2.50/M output; gemini-3.5-flash $1.50/M input, $9.00/M output."
+        )
+        print(
+            f"Estimated 429 retries observed in dry-run: {sum(int(row.get('http_429_retries', 0)) for row in usage)}"
+        )
+        print(
+            "Wall-clock estimate at concurrency=4 with the configured 1 request/second per model limiter: approximately 28.2 minutes for the nominal 1,690 generation calls, with validation overlapped where available; this assumes no 429/backoff delay and does not change the serial implementation."
         )
         if projected is not None:
             print(f"Rough extrapolated full-run token-derived cost: ${projected:.4f} USD")

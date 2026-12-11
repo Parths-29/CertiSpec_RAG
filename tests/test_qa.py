@@ -8,8 +8,10 @@ import pytest
 from eval.baseline import evaluate_partition
 from qa.generate import (
     SemanticDeduplicator,
+    _is_normative,
     _release_record,
     lexical_overlap,
+    parse_json,
     quality_reasons,
     run_dry_run,
     target_call_plan,
@@ -21,6 +23,7 @@ from qa.llm import (
     DailyBudgetReached,
     LLMCallError,
     LLMResult,
+    _gemini_json_schema,
     _permission_hint,
     available_model_names,
     load_environment,
@@ -86,6 +89,10 @@ def test_llm_cache_and_budget_are_offline_and_never_store_key(tmp_path) -> None:
     assert usage[0]["prompt_tokens"] == 10
     assert usage[1]["cache_hit"]
     assert "api_key" not in json.dumps(usage).lower()
+    cached_row = json.loads(next((tmp_path / "cache").glob("*.json")).read_text(encoding="utf-8"))
+    assert cached_row["full_prompt"] == "fixture prompt"
+    assert cached_row["raw_response"] == "{}"
+    assert cached_row["parameters"]["model"] == "fake-model"
 
 
 def test_daily_call_cap_persists_across_client_resumes(tmp_path) -> None:
@@ -186,6 +193,89 @@ def test_model_listing_returns_text_model_names_only() -> None:
     assert available_model_names("gemini", gemini) == ["models/text-model"]
 
 
+def test_gemini_schema_lowers_refs_and_nullable_fields() -> None:
+    source = {
+        "$defs": {
+            "Item": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"x": {"type": "string"}},
+                "required": ["x"],
+            }
+        },
+        "type": "object",
+        "properties": {
+            "item": {"$ref": "#/$defs/Item"},
+            "maybe": {"anyOf": [{"$ref": "#/$defs/Item"}, {"type": "null"}]},
+        },
+    }
+    lowered = _gemini_json_schema(source)
+    assert "additionalProperties" not in json.dumps(lowered)
+    assert lowered["properties"]["item"]["type"] == "object"
+    assert lowered["properties"]["maybe"]["nullable"] is True
+
+
+def test_structured_parse_retries_once_and_caches_each_raw_response(tmp_path) -> None:
+    from qa.generate import SingleQuestion, _parse_model
+
+    class InvalidThenValid:
+        def __init__(self):
+            self.calls = 0
+
+        def complete(self, prompt, model, max_output_tokens):
+            self.calls += 1
+            text = "not json" if self.calls == 1 else '{"question":"A valid fixture question?"}'
+            return LLMResult(text, model, 5, 4, 0.0001)
+
+    adapter = InvalidThenValid()
+    client = CachedLLM(
+        provider="gemini",
+        model="fixture",
+        max_calls=2,
+        adapter=adapter,
+        cache_dir=tmp_path / "cache",
+        usage_log=tmp_path / "usage.jsonl",
+        interval_seconds=0,
+    )
+    result = _parse_model(client, "fixture prompt", "fixture", SingleQuestion, 20, [], False)
+    assert result.question == "A valid fixture question?"
+    assert adapter.calls == 2
+    cache = json.loads(next((tmp_path / "cache").glob("*.json")).read_text(encoding="utf-8"))
+    assert [entry["raw_response"] for entry in cache["call_history"]] == [
+        "not json",
+        '{"question":"A valid fixture question?"}',
+    ]
+
+
+def test_daily_quota_429_is_not_retried_and_is_logged_without_secrets(tmp_path) -> None:
+    class QuotaAdapter:
+        calls = 0
+
+        def complete(self, prompt, model, max_output_tokens):
+            self.calls += 1
+            error = RuntimeError("429 Generate content requests per day limit exceeded")
+            error.status_code = 429
+            raise error
+
+    adapter = QuotaAdapter()
+    client = CachedLLM(
+        provider="gemini",
+        model="fixture",
+        max_calls=5,
+        adapter=adapter,
+        cache_dir=tmp_path / "cache",
+        usage_log=tmp_path / "usage.jsonl",
+        interval_seconds=0,
+    )
+    with pytest.raises(LLMCallError):
+        client.complete("fixture prompt")
+    row = json.loads((tmp_path / "usage.jsonl").read_text(encoding="utf-8"))
+    assert adapter.calls == 1
+    assert row["provider_status"] == 429
+    assert row["api_attempts"] == 1
+    assert row["http_429_retries"] == 0
+
+
 def test_public_release_record_has_only_allowed_fields() -> None:
     row = {
         "question": "What should the team submit?",
@@ -208,53 +298,53 @@ def test_public_release_record_has_only_allowed_fields() -> None:
 
 class DryRunAdapter:
     def complete(self, prompt: str, model: str, max_output_tokens: int) -> LLMResult:
-        if "exactly two objects" in prompt:
-            result = {
-                "direct_lookup": {
-                    "question": "How should our team prepare the solar panel schedule?",
-                    "short_gold_answer": "The approved plan is recorded before inspection.",
-                },
-                "compliance_style": {
-                    "question": "What should we check before presenting the solar panel plan?",
-                    "short_gold_answer": "The approved plan is recorded before inspection.",
-                },
+        if "Always provide `direct_lookup`" in prompt:
+            item = {
+                "question": "How should our team prepare its solar panel schedule?",
+                "short_gold_answer": "Record the approved plan before inspection.",
             }
-        elif "one natural question" in prompt:
             result = {
-                "question": "How can our crew coordinate inspection timing with electrical paperwork?",
-                "short_gold_answer": "The team records the approved plan before inspection.",
+                "direct_lookup": item,
+                "compliance_style": item if "NORMATIVE: true" in prompt else None,
+            }
+        elif "Related rule chunks:" in prompt:
+            result = {
+                "question": "How do the chassis mass and wheelbase limits work together for our design?",
+                "short_gold_answer": "Meet the chassis mass limit and wheelbase limit.",
+                "fact_a": "The chassis has a mass limit.",
+                "fact_b": "The wheelbase has a separate limit.",
             }
         elif "Write one plausible, concise question" in prompt:
-            result = {"question": "Where may our team store the event trailer overnight?"}
+            result = {"question": "What color must our team trailer be?"}
         else:
             candidates = json.loads(prompt.split("Candidates:\n", maxsplit=1)[1])
-            verdict = (
-                {
-                    "none_of_chunks_answer": True,
-                    "natural_team_question": True,
-                    "reason": "No retrieved chunk answers it.",
-                }
-                if "none_of_chunks_answer" in prompt
-                else {
-                    "answerable_from_gold": True,
-                    "answer_faithful": True,
-                    "natural_team_question": True,
-                    "reason": "The fixture supports the answer.",
-                }
-            )
-            result = {
-                "validations": [
-                    {"candidate_id": row["candidate_id"], **verdict} for row in candidates
-                ]
-            }
+            result = {"validations": []}
+            for row in candidates:
+                is_good_canary = str(row["candidate_id"]).startswith("canary:good_")
+                is_bad_canary = (
+                    str(row["candidate_id"]).startswith("canary:") and not is_good_canary
+                )
+                result["validations"].append(
+                    {
+                        "candidate_id": row["candidate_id"],
+                        "answerable_from_gold": not is_bad_canary,
+                        "answer_faithful": not is_bad_canary,
+                        "natural_team_question": not is_bad_canary,
+                        "neither_chunk_alone_answers": row.get("type") != "multi_rule"
+                        or not is_bad_canary,
+                        "none_of_chunks_answer": row.get("type") == "unanswerable"
+                        and not is_bad_canary,
+                        "reason": "Synthetic fixture verdict.",
+                    }
+                )
         return LLMResult(json.dumps(result), model, 10, 8, 0.0001)
 
 
-def test_dry_run_uses_five_chunks_and_validates_two_questions_each(tmp_path) -> None:
+def test_dry_run_samples_twelve_chunks_and_validates_offline(tmp_path) -> None:
     client = CachedLLM(
         provider="gemini",
         model="fake-model",
-        max_calls=15,
+        max_calls=50,
         adapter=DryRunAdapter(),
         cache_dir=tmp_path / "cache",
         usage_log=tmp_path / "usage.jsonl",
@@ -266,21 +356,36 @@ def test_dry_run_uses_five_chunks_and_validates_two_questions_each(tmp_path) -> 
             "rule_id": f"T3.2.{index + 1}",
             "corpus_version": "2025_v1.1",
             "section_path": ["T TECHNICAL", "T3 Chassis"],
-            "text": "The team records the approved plan before inspection.",
+            "text": "The team must record the approved plan before inspection."
+            if index % 2 == 0
+            else "The competition includes a static presentation and a dynamic race.",
             "token_count": 9,
             "is_heading_like": False,
         }
-        for index in range(5)
+        for index in range(12)
     ]
 
     result = run_dry_run(client, chunks, dry_run=False)
 
-    assert result["sampled_chunks"] == 5
-    assert result["api_calls_this_run"] == 10
-    assert result["questions"]["direct_lookup"]["accepted"] == 5
-    assert result["questions"]["compliance_style"]["accepted"] == 5
-    assert result["questions"]["multi_rule"]["accepted"] == 1
-    assert result["questions"]["unanswerable"]["accepted"] == 1
+    assert result["sampled_chunks"] == 12
+    assert result["multi_rule_pairs"] == 4
+    assert result["unanswerable_questions"] == 4
+    assert result["canary_passed"]
+    assert result["questions"]["direct_lookup"]["candidates"] == 12
+    assert result["questions"]["compliance_style"]["candidates"] == 6
+
+
+def test_single_item_array_is_unwrapped_and_reported_as_deviation() -> None:
+    from qa.generate import SCHEMA_DEVIATIONS
+
+    before = SCHEMA_DEVIATIONS["unwrapped_single_element_array"]
+    assert parse_json('[{"question":"fixture"}]') == {"question": "fixture"}
+    assert SCHEMA_DEVIATIONS["unwrapped_single_element_array"] == before + 1
+
+
+def test_normative_language_gate() -> None:
+    assert _is_normative("The vehicle must use a 25 mm tube.")
+    assert not _is_normative("The event features a static presentation.")
 
 
 def test_target_plan_is_capped_to_expected_partition_totals() -> None:

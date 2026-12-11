@@ -28,15 +28,22 @@ load_environment()
 CACHE_DIR = ROOT / "data" / "qa" / "cache"
 USAGE_LOG = ROOT / "data" / "qa" / "usage.jsonl"
 DEFAULT_PROVIDER = "gemini"
-# Gemini Developer API standard rates, USD per million text tokens, for listed models.
+# Gemini Developer API standard paid-tier text rates, USD per million tokens.
+# Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-11).
 GEMINI_TEXT_RATES = {
-    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-3.5-flash": (1.50, 9.00),
     "gemini-3.5-flash-lite": (0.30, 2.50),
 }
 
 
 class Adapter(Protocol):
-    def complete(self, prompt: str, model: str, max_output_tokens: int) -> LLMResult: ...
+    def complete(
+        self,
+        prompt: str,
+        model: str,
+        max_output_tokens: int,
+        response_schema: dict[str, Any] | None = None,
+    ) -> LLMResult: ...
 
 
 @dataclass(frozen=True)
@@ -118,6 +125,53 @@ def redact_secrets(message: str) -> str:
     return safe
 
 
+def _gemini_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Lower Pydantic JSON Schema to Gemini's supported Schema vocabulary."""
+    definitions = schema.get("$defs", {})
+
+    def lower(node: Any) -> Any:
+        if isinstance(node, list):
+            return [lower(value) for value in node]
+        if not isinstance(node, dict):
+            return node
+        if "$ref" in node:
+            name = str(node["$ref"]).rsplit("/", 1)[-1]
+            return lower(definitions[name])
+        if "anyOf" in node:
+            choices = node["anyOf"]
+            non_null = [choice for choice in choices if choice.get("type") != "null"]
+            lowered = (
+                lower(non_null[0])
+                if len(non_null) == 1
+                else {"any_of": [lower(v) for v in non_null]}
+            )
+            if any(choice.get("type") == "null" for choice in choices):
+                lowered["nullable"] = True
+            return lowered
+        result: dict[str, Any] = {}
+        for key, value in node.items():
+            if key in {
+                "$defs",
+                "$ref",
+                "title",
+                "description",
+                "default",
+                "additionalProperties",
+                "examples",
+            }:
+                continue
+            mapped = {
+                "minItems": "min_items",
+                "maxItems": "max_items",
+                "maxLength": "max_length",
+            }.get(key, key)
+            result[mapped] = lower(value)
+        return result
+
+    lowered = lower(schema)
+    return lowered
+
+
 class RateLimiter:
     def __init__(self, interval_seconds: float = 1.0, sleep=time.sleep) -> None:
         self.interval_seconds = max(interval_seconds, 0.0)
@@ -146,7 +200,13 @@ class GeminiAdapter:
             ) from error
         self.client = genai.Client(api_key=api_key)
 
-    def complete(self, prompt: str, model: str, max_output_tokens: int) -> LLMResult:
+    def complete(
+        self,
+        prompt: str,
+        model: str,
+        max_output_tokens: int,
+        response_schema: dict[str, Any] | None = None,
+    ) -> LLMResult:
         from google.genai import types
 
         response = self.client.models.generate_content(
@@ -156,6 +216,7 @@ class GeminiAdapter:
                 temperature=0.2,
                 max_output_tokens=max_output_tokens,
                 response_mime_type="application/json",
+                response_schema=_gemini_json_schema(response_schema) if response_schema else None,
             ),
         )
         usage = response.usage_metadata
@@ -190,7 +251,13 @@ class OpenAIAdapter:
             ) from error
         self.client = OpenAI(api_key=api_key)
 
-    def complete(self, prompt: str, model: str, max_output_tokens: int) -> LLMResult:
+    def complete(
+        self,
+        prompt: str,
+        model: str,
+        max_output_tokens: int,
+        response_schema: dict[str, Any] | None = None,
+    ) -> LLMResult:
         response = self.client.responses.create(
             model=model,
             input=prompt,
@@ -302,11 +369,14 @@ class CachedLLM:
         call_label: str = "",
         chunk_ids: list[str] | None = None,
         force_refresh: bool = False,
+        response_schema: dict[str, Any] | None = None,
     ) -> LLMResult:
         prompt_hash, cache_path = self._cache_path(prompt)
         if cache_path.exists() and not force_refresh:
             payload = json.loads(cache_path.read_text(encoding="utf-8"))
-            result = LLMResult(**payload)
+            result = LLMResult(
+                **{key: payload[key] for key in LLMResult.__dataclass_fields__ if key in payload}
+            )
             result = LLMResult(**{**asdict(result), "cache_hit": True})
             self._record(
                 {
@@ -338,21 +408,65 @@ class CachedLLM:
                 ) from None
 
         attempts = 0
+        rate_limit_retries = 0
+        rate_limit_responses = 0
         while True:
             self.budget.consume()
             self.calls_this_run += 1
             self.limiter.wait()
             attempts += 1
             try:
-                result = self.adapter.complete(prompt, self.model, max_output_tokens)
+                try:
+                    result = self.adapter.complete(
+                        prompt, self.model, max_output_tokens, response_schema
+                    )
+                except TypeError as error:
+                    # Preserve compatibility with lightweight test adapters implementing v1 protocol.
+                    if "positional" not in str(error) and "argument" not in str(error):
+                        raise
+                    result = self.adapter.complete(prompt, self.model, max_output_tokens)
                 break
             except Exception as error:  # noqa: BLE001 - normalize provider exception details
                 status = getattr(error, "status_code", None) or getattr(error, "code", None)
-                retryable = status == 429 or (isinstance(status, int) and status >= 500)
+                safe_message = redact_secrets(str(error))
+                if status == 429:
+                    rate_limit_responses += 1
+                daily_quota_exhausted = status == 429 and any(
+                    marker in safe_message.lower()
+                    for marker in (
+                        "requests per day limit exceeded",
+                        "quota exceeded for metric",
+                        "daily quota",
+                    )
+                )
+                retryable = (status == 429 and not daily_quota_exhausted) or (
+                    isinstance(status, int) and status >= 500
+                )
                 if retryable and attempts < 5 and self.calls_this_run < self.max_calls:
+                    if status == 429:
+                        rate_limit_retries += 1
                     self.limiter.sleep(min(2 ** (attempts - 1), 30))
                     continue
-                safe_message = redact_secrets(str(error))
+                self._record(
+                    {
+                        "timestamp": datetime.now(UTC).isoformat(),
+                        "provider": self.provider,
+                        "model": self.model,
+                        "prompt_sha256": prompt_hash,
+                        "cache_hit": False,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "estimated_cost_usd": None,
+                        "api_attempts": attempts,
+                        "http_429_responses": rate_limit_responses,
+                        "http_429_retries": rate_limit_retries,
+                        "provider_error_type": type(error).__name__,
+                        "provider_status": status,
+                        "provider_error_message": safe_message,
+                        "call_label": call_label,
+                        "chunk_ids": chunk_ids or [],
+                    }
+                )
                 status_text = f"HTTP {status}: " if status else ""
                 raise LLMCallError(
                     f"{self.provider} request failed ({status_text}{safe_message})",
@@ -363,7 +477,36 @@ class CachedLLM:
 
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         payload = asdict(result)
+        history: list[dict[str, Any]] = []
+        if cache_path.exists():
+            previous = json.loads(cache_path.read_text(encoding="utf-8"))
+            history.extend(previous.get("call_history", []))
+            if previous.get("raw_response") is not None and (
+                not history or history[-1].get("raw_response") != previous.get("raw_response")
+            ):
+                history.append(
+                    {
+                        key: previous.get(key)
+                        for key in ("full_prompt", "parameters", "raw_response")
+                    }
+                )
         payload["cache_hit"] = False
+        payload["full_prompt"] = prompt
+        payload["parameters"] = {
+            "provider": self.provider,
+            "model": self.model,
+            "max_output_tokens": max_output_tokens,
+            "response_schema": response_schema,
+        }
+        payload["raw_response"] = result.text
+        history.append(
+            {
+                "full_prompt": prompt,
+                "parameters": payload["parameters"],
+                "raw_response": result.text,
+            }
+        )
+        payload["call_history"] = history
         cache_path.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
         self._record(
             {
@@ -376,6 +519,7 @@ class CachedLLM:
                 "completion_tokens": result.completion_tokens,
                 "estimated_cost_usd": result.estimated_cost_usd,
                 "api_attempts": attempts,
+                "http_429_retries": rate_limit_retries,
                 "call_label": call_label,
                 "chunk_ids": chunk_ids or [],
             }
